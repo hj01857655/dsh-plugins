@@ -1,143 +1,47 @@
 /**
  * Types for dsh-context-memory.
  *
- * The split between `Memory` (what was recorded) and `MemoryState` (what is currently
- * true of it) mirrors the store: `Memory` is the immutable payload of a `remember`
- * event, `MemoryState` is that payload folded together with every later event about it.
- * Nothing in this plugin mutates a recorded memory — a memory stops being active
- * because a later event says so, never because a field was overwritten.
+ * The model follows DevEco Code's memory plugin: every memory is a named, typed
+ * document (`user` / `feedback` / `project` / `reference`) with a one-line
+ * description and a Markdown body, stored as a file with YAML frontmatter.
  *
  * @module context-memory/types
  */
 
-/** What kind of thing is being remembered. Affects presentation, not verification. */
-export type MemoryKind = 'fact' | 'decision' | 'preference' | 'pitfall'
+/** What kind of memory this is. Affects presentation, TTL and retrieval weight. */
+export type MemoryType = 'user' | 'feedback' | 'project' | 'reference'
 
-/** Who wrote the memory. Provenance, so "why does the agent think it knows this" has an answer. */
-export type MemorySource = 'user' | 'agent' | 'plugin'
-
-/**
- * Where the memory lives.
- *
- * `project` is a convention of one checkout; `user` is a working preference that holds
- * everywhere. The distinction is scope, not importance — both are equally worth
- * recalling, but they belong to different populations and must not leak into each other.
- */
-export type MemoryScope = 'project' | 'user'
-
-/** A memory is active until something explicitly supersedes it. */
-export type MemoryStatus = 'active' | 'superseded'
-
-/**
- * Which populations a search may draw from.
- *
- * `guidance` is the only one the push path may use: active and not contradicted. The
- * others exist for questions that are *about* the log rather than for guidance —
- * "what did we decide before", "what did the check disprove" — which only a reader who
- * asked for them by name should receive.
- */
-export type MemoryTarget = 'guidance' | 'contradicted' | 'superseded' | 'all'
-
-/** The same three-outcome model dsh-verdict uses: inability to check is not failure. */
-export type GuardOutcome = 'passed' | 'violated' | 'broken'
-
-/**
- * An executable check compiled from a memory statement.
- *
- * A check names one predicate and its operands — never a program. That is what keeps
- * memory text from becoming something to execute: the statement contributes paths,
- * keys, and search strings, and the evaluation is `fs` plus `JSON.parse`, not a shell.
- *
- * The `kind` discriminates the predicate. Check `kind` before reading an operand: the
- * operands each kind needs differ, so a field that exists on one is absent on another.
- *
- * The file predicates (`exists` / `absent` / `contains` / `lacks`) answer "is this text in
- * this file". The structured predicates (`depends` / `script` / `option` / `lineLimit`)
- * answer questions about a *parsed* file, which is a different thing: `contains` would say
- * `"yarn"` is in `package.json` because the word appears in a comment, a description, or
- * inside some other key. Parsing is still in-process and still has no program in it.
- */
-export type Guard =
-  | { kind: 'exists'; path: string; source: 'template' }
-  | { kind: 'absent'; path: string; source: 'template' }
-  | { kind: 'contains'; path: string; needle: string; source: 'template' }
-  | { kind: 'lacks'; path: string; needle: string; source: 'template' }
-  /**
-   * `package.json` declares `name` in any of `dependencies` / `devDependencies` /
-   * `peerDependencies` / `optionalDependencies`. All four count: a memory saying "we use
-   * X" is not wrong because X arrived as a peer.
-   */
-  | { kind: 'depends'; name: string; source: 'template'; absent?: false }
-  /** `package.json` declares no such dependency. */
-  | { kind: 'depends'; name: string; source: 'template'; absent: true }
-  /** `package.json` has a `scripts` entry `name`, and `cmd` (when given) is its value. */
-  | { kind: 'script'; name: string; cmd?: string; source: 'template'; absent?: false }
-  /** `package.json` has no such script. */
-  | { kind: 'script'; name: string; source: 'template'; absent: true }
-  /**
-   * A JSON config file sets `option`, and `value` (when given) is what it is set to.
-   *
-   * `value: true` plus `absent: true` is the negation of "the option is on" — it is
-   * satisfied by the key being absent *and* by it being explicitly `false`, because
-   * "strict is not enabled" is true in both cases.
-   */
-  | { kind: 'option'; path: string; option: string; value?: boolean; source: 'template'; absent?: false }
-  /** The same config option is not set to `value` (or is not set at all). */
-  | { kind: 'option'; path: string; option: string; value?: boolean; source: 'template'; absent: true }
-  /** The file has at most `max` lines, or at least `min`. */
-  | { kind: 'lineLimit'; path: string; max?: number; min?: number; source: 'template' }
-
-/** The predicates above, as a value to switch on. */
-export type GuardKind = Guard['kind']
-
-/** The immutable payload recorded by a `remember` event. */
-export interface Memory {
-  id: string
-  /** Normalised key a conflict is decided on; visible everywhere it is used. */
-  subject: string
-  text: string
-  kind: MemoryKind
-  source: MemorySource
-  /**
-   * Which log this memory was written to.
-   *
-   * Absent in logs written before 0.9.0, which were project-only by construction; the
-   * fold reads a missing scope as `project`, since that is what those logs meant.
-   */
-  scope?: MemoryScope
-  createdAt: number
-  sessionId?: string
-  step?: number
-  guard?: Guard
+/** The YAML frontmatter of one memory file. */
+export interface MemoryFrontmatter {
+  name: string
+  description: string
+  type: MemoryType
+  created: number
+  updated: number
+  pin?: boolean
+  ttl?: number
 }
 
-/** A memory folded together with every later event about it. */
-export interface MemoryState extends Memory {
-  /** Always known here: the fold derives it from the log the memory was read out of. */
-  scope: MemoryScope
-  status: MemoryStatus
-  supersededReason?: string
-  supersededBy?: string
-  verification?: {
-    at: number
-    outcome: GuardOutcome
-    exitCode: number | null
-    output: string
-  }
+/** A memory header — everything except the Markdown body. */
+export interface MemoryHeader extends MemoryFrontmatter {
+  filepath: string
+  /** Filesystem mtime, used when the frontmatter carries no usable timestamps. */
+  mtime?: number
 }
 
-/**
- * The append-only record. Every question the panel answers is derived by folding these,
- * so "what happened" is never decided by whoever last held the file.
- */
-export type MemoryEvent =
-  | { type: 'remember'; at: number; memory: Memory }
-  | { type: 'supersede'; at: number; id: string; reason: string; replacedBy?: string }
-  | { type: 'verify'; at: number; id: string; outcome: GuardOutcome; exitCode: number | null; output: string }
+/** A complete memory, body included. */
+export interface Memory extends MemoryHeader {
+  content: string
+  recalledCount?: number
+  lastRecalledAt?: number
+}
+
+/** Alias kept for call sites that think in terms of folded state. */
+export type MemoryState = Memory
 
 /** One recall result, with the evidence for why it ranked where it did. */
 export interface RecallHit {
-  memory: MemoryState
+  memory: Memory
   score: number
   /** Query tokens this memory actually contains. */
   matched: string[]
@@ -145,111 +49,322 @@ export interface RecallHit {
   why: string
 }
 
-/** Two or more active memories sharing a subject but disagreeing about it. */
-export interface Conflict {
-  subject: string
-  memories: MemoryState[]
+// ============================================================================
+// Expiry
+// ============================================================================
+
+export interface MemoryExpiryConfig {
+  enabled: boolean
+  ttlByType: {
+    user: number | null
+    feedback: number
+    project: number
+    reference: number
+  }
+  pinProtected: boolean
+  twoStep: boolean
 }
 
-/**
- * Which seam proposed a candidate.
- *
- * The two seams read different things and earn different trust: `user-text` is a
- * declarative sentence the person just wrote, `turn-harvest` is a line a tool printed.
- * A review queue that states only the sentence hides exactly the fact a reviewer needs to
- * decide — so the origin travels with the proposal. Absent on records written before this
- * field existed, read as `user-text`: those all came from the capture seam.
- */
-export type CandidateOrigin = 'user-text' | 'turn-harvest'
-
-/** Why the turn-end harvest flagged a sentence; absent for capture-seam proposals. */
-export type CandidateReason = 'error' | 'command' | 'discovery'
-
-/** A statement the capture heuristics noticed but did not have permission to keep. */
-export interface Candidate {
-  id: string
-  text: string
-  kind: MemoryKind
-  proposedAt: number
-  sessionId?: string
-  /** Which seam proposed this. Absent means `user-text` (the pre-1.2 shape). */
-  origin?: CandidateOrigin
-  /** Why the harvest selected it. Only set with `origin: 'turn-harvest'`. */
-  reason?: CandidateReason
+export const DEFAULT_MEMORY_EXPIRY_CONFIG: MemoryExpiryConfig = {
+  enabled: true,
+  ttlByType: {
+    user: null,
+    feedback: 180,
+    project: 90,
+    reference: 30,
+  },
+  pinProtected: true,
+  twoStep: true,
 }
 
-/**
- * Where a candidate stands.
- *
- * `dismissed` is kept rather than deleted: the question was asked and answered, and a
- * queue that forgets the answer asks it again on the next step.
- */
-export type CandidateStatus = 'pending' | 'accepted' | 'dismissed'
-
-export interface CandidateState extends Candidate {
-  status: CandidateStatus
+export interface PendingExpiryEntry {
+  name: string
+  type: MemoryType
+  mtime: number
+  ageDays: number
+  ttlDays: number | null
+  reason: string
 }
 
-/** The candidate log, folded the same way the memory log is. */
-export type CandidateEvent =
-  | { type: 'propose'; at: number; candidate: Candidate }
-  | { type: 'decide'; at: number; id: string; status: Exclude<CandidateStatus, 'pending'> }
-
-/** One verification result per memory that was considered. */
-export interface VerifyResult {
-  id: string
-  text: string
-  /**
-   * The check that produced this outcome, when there was one.
-   *
-   * Reported rather than left to the caller to look up: `verify` already holds the guard
-   * it just ran, and a caller that wanted to describe the outcome would otherwise fold
-   * the whole log once per result to fetch what it was already handed.
-   */
-  guard?: Guard
-  /** `uncheckable` means no guard could be compiled — not that the memory is wrong. */
-  outcome: GuardOutcome | 'uncheckable'
-  exitCode: number | null
-  output: string
+export interface PendingExpiryFile {
+  pendingDeletions: PendingExpiryEntry[]
+  generatedAt: number
+  dreamSessionID: string
 }
 
-export interface VerifySummary {
-  passed: number
-  violated: number
-  broken: number
-  uncheckable: number
-  results: VerifyResult[]
+// ============================================================================
+// Truncation
+// ============================================================================
+
+export interface TruncationConfig {
+  enabled: boolean
+  /** Maximum tokens per individual memory item (default 2000). */
+  maxTokensPerItem: number
+  /** Maximum total tokens for all memories (default 12000). */
+  maxTotalTokens: number
+  /** Type priority weights for truncation (higher = more important). */
+  typePriority: Record<MemoryType, number>
+  /** Token estimation ratios (chars per token). */
+  estimateRatio: {
+    chinese: number
+    english: number
+  }
 }
 
-/** Everything the panel needs, recomputed from the log on each read. */
+export const DEFAULT_TRUNCATION_CONFIG: TruncationConfig = {
+  enabled: true,
+  maxTokensPerItem: 2000,
+  maxTotalTokens: 12000,
+  typePriority: {
+    user: 4,
+    feedback: 3,
+    project: 2,
+    reference: 1,
+  },
+  estimateRatio: {
+    chinese: 4,
+    english: 1,
+  },
+}
+
+// ============================================================================
+// Plugin configuration
+// ============================================================================
+
+export interface MemoryConfig {
+  enabled: boolean
+  maxMemoryFiles: number
+  maxEntrypointLines: number
+  maxEntrypointBytes: number
+  minSessionsBeforeConsolidation: number
+  minHoursBetweenConsolidation: number
+  storageMode: 'project' | 'global'
+  customMemoryDir?: string
+  truncation?: Partial<TruncationConfig>
+  expiry?: Partial<MemoryExpiryConfig>
+}
+
+export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
+  enabled: true,
+  maxMemoryFiles: 200,
+  maxEntrypointLines: 200,
+  maxEntrypointBytes: 25000,
+  minSessionsBeforeConsolidation: 5,
+  minHoursBetweenConsolidation: 24,
+  storageMode: 'global',
+  truncation: DEFAULT_TRUNCATION_CONFIG,
+  expiry: DEFAULT_MEMORY_EXPIRY_CONFIG,
+}
+
+/** Auto Dream (periodic consolidation) configuration. */
+export interface AutoDreamConfig {
+  /** Minimum hours between consolidations (default 24). */
+  minHours: number
+  /** Minimum sessions before consolidation (default 2). */
+  minSessions: number
+  /** Lock expiry time in ms (default 30 minutes). */
+  lockStaleMs: number
+  /** Timeout for the consolidation model call (default 15 minutes). */
+  extractionTimeoutMs: number
+}
+
+export const DEFAULT_AUTO_DREAM_CONFIG: AutoDreamConfig = {
+  minHours: 24,
+  minSessions: 2,
+  lockStaleMs: 1800000,
+  extractionTimeoutMs: 900000,
+}
+
+export interface ConsolidationLock {
+  pid: number
+  mtime: number
+  sessionID?: string
+}
+
+/** Auto memory extraction configuration. */
+export interface ExtractionConfig {
+  /** Minimum messages before extraction triggers. */
+  minMessages: number
+  /** Throttle: minimum turns between extractions. */
+  throttle: number
+  /** Timeout for extraction in milliseconds. */
+  extractionTimeoutMs: number
+}
+
+export const DEFAULT_EXTRACTION_CONFIG: ExtractionConfig = {
+  minMessages: 1,
+  throttle: 0,
+  extractionTimeoutMs: 900000,
+}
+
+/** Procedural-memory (auto-skill) configuration. */
+export interface SkillConfig {
+  /** Minimum tool calls in a turn before a skill review may trigger. */
+  reviewInterval: number
+  /** Timeout for the skill-review fork in milliseconds. */
+  reviewTimeoutMs: number
+}
+
+export const DEFAULT_SKILL_CONFIG: SkillConfig = {
+  reviewInterval: 5,
+  reviewTimeoutMs: 900000,
+}
+
+/** Memory recall (dynamic layer) configuration. */
+export type RecallStrategy = 'keyword' | 'semantic' | 'hybrid'
+
+export interface MemoryRecallConfig {
+  enabled: boolean
+  maxRecall: number
+  recallStrategy: RecallStrategy
+  visibleRecall: boolean
+  visibleWrite: boolean
+  minRelevanceScore: number
+  maxInjectChars: number
+}
+
+export const DEFAULT_MEMORY_RECALL_CONFIG: MemoryRecallConfig = {
+  enabled: true,
+  maxRecall: 3,
+  recallStrategy: 'keyword',
+  visibleRecall: true,
+  visibleWrite: true,
+  minRelevanceScore: 0.3,
+  maxInjectChars: 200,
+}
+
+/** Semantic selection configuration. */
+export interface SemanticSelectionConfig {
+  enabled: boolean
+  /** Model override; `default` pins the parent session's route. */
+  model: string
+  timeoutMs: number
+  fallbackToKeyword: boolean
+}
+
+export const DEFAULT_SEMANTIC_SELECTION_CONFIG: SemanticSelectionConfig = {
+  enabled: true,
+  model: 'default',
+  timeoutMs: 10000,
+  fallbackToKeyword: true,
+}
+
+// ============================================================================
+// Prompts
+// ============================================================================
+
+/** Memory type descriptions with Why/How to apply structure (DevEco wording). */
+export const MEMORY_TYPE_DESCRIPTIONS: Record<MemoryType, string> = {
+  user: `Information about the user's role, preferences, background, and working style.
+Structure: state the preference → **Why:** (context/reason they gave) → **How to apply:** (when/where to tailor behavior).
+Examples:
+- user: "I'm a data scientist investigating what logging we have" → [saves: user is data scientist, focused on observability]
+- user: "I've been writing Go for ten years but this is my first time with React" → [saves: deep Go expertise, new to React — frame frontend explanations in terms of backend analogues]`,
+  feedback: `Behavioral guidance — what to do or not do.
+Structure: lead with the rule → **Why:** (reason/past incident) → **How to apply:** (when/where this kicks in).
+Record from failure AND success. Watch for quiet confirmations ('yes exactly', 'perfect') — they're harder to notice than corrections but equally valuable.`,
+  project: `Project context NOT obviously derivable from code or git — motivations, constraints, deadlines, decisions with non-obvious rationale.
+Structure: lead with the fact/decision → **Why:** (motivation/constraint) → **How to apply:** (how this shapes suggestions).
+Obvious code structure, file paths, tech stack do NOT need to be saved — but non-obvious architectural decisions where the why matters more than the what ARE worth saving.`,
+  reference: `External resources and documentation pointers.
+Structure: state the resource and URL → **Why:** (what problem it solves/when it matters) → **How to apply:** (when to consult it).
+Pointers only — do not copy content from external sources into memory.`,
+}
+
+export const BEFORE_RECOMMENDING_SECTION = `## Before Recommending
+
+Functions, files, API endpoints, or config flags named in memories may have been renamed, moved, or deleted. Before recommending actions based on memory content:
+- Verify that mentioned functions/files/flags still exist in the current codebase
+- If renamed, use the current name and update the memory
+- If deleted, inform the user and suggest updating or removing the memory`
+
+export const RELATIVE_DATE_RULE = `## Relative Date Rule
+
+Convert relative dates to absolute dates so memories remain interpretable over time:
+- "Thursday" → "2026-07-02 (Thursday)"
+- "next week" → "2026-07-06 to 2026-07-10 (next week)"
+- "yesterday" → "2026-07-01 (yesterday)"
+- "last month" → "2026-06 (last month)"
+- Always include the specific date, never rely on relative expressions alone`
+
+export const MEMORY_SYSTEM_PROMPT_TEMPLATE = `
+# Project Memory
+
+You have access to persistent project memories that contain important context about the user, project, and past learnings.
+
+## Memory Types
+
+{{memoryTypeDescriptions}}
+
+## Memory Index
+
+{{memoryIndex}}
+
+## How to Use Memory
+
+- Memories are loaded automatically when relevant to the current context
+- You can add new memories using the \`memory-write\` tool
+- You can search memories using the \`memory-search\` tool
+- Keep the name, description, and type fields in memory files up-to-date with the content
+- The full memory index is stored at: {{indexPath}}
+- If memory content is truncated, use \`memory-read({ name: "memory-name" })\` to access the full content
+
+## Explicit Memory Triggers (MANDATORY)
+
+**You MUST call memory tools immediately when the user uses any of the following keywords or patterns. Do NOT skip, do NOT wait for auto-extraction.**
+
+### Save triggers → call \`memory-write\`
+
+**Chinese keywords**: "记住", "记一下", "别忘了", "不要忘记", "以后", "后续", "默认", "每次", "总是", "永远", "千万别", "不要", "别", "偏好", "我喜欢", "我希望"
+**English keywords**: "remember", "don't forget", "always", "never", "from now on", "keep in mind", "note that", "my preference", "I prefer", "I like", "I want you to"
+
+**Examples — what to save:**
+- "记住我喜欢用 TypeScript" → save user preference (type: user)
+- "以后默认用中文回复" → save default behavior (type: user)
+- "不要用 var，用 const" → save coding rule (type: feedback)
+- "千万不要在 main 分支直接 push" → save workflow rule (type: feedback)
+- "remember that the API uses port 8080" → save project context (type: project)
+
+### Correction triggers → call \`memory-write\` (update if exists, create if new)
+
+**Chinese**: "不对", "错了", "应该是", "纠正", "不是…而是…"
+**English**: "actually", "no, it should be", "correction", "that's wrong"
+
+### Delete triggers → call \`memory-delete\`
+
+**Chinese**: "忘掉", "删除记忆", "取消记忆", "不要记这个"
+**English**: "forget", "remove memory", "delete that memory"
+{{beforeRecommending}}
+{{relativeDateRule}}
+
+## Memory Content
+
+{{memoryContent}}
+`
+
+// ============================================================================
+// Panel / CLI payloads
+// ============================================================================
+
+/** Everything the panel needs, recomputed from the files on each read. */
 export interface PanelPayload {
-  active: MemoryState[]
-  superseded: MemoryState[]
-  /**
-   * Active memories a check contradicted.
-   *
-   * Listed apart from `active` because they are a different kind of statement: still
-   * recorded, still visible, but no longer offered as guidance. The panel must show them
-   * — a memory the world disproved is the most informative record in the log — while the
-   * injection path must not.
-   */
-  contradicted: MemoryState[]
-  conflicts: Conflict[]
-  /**
-   * Statements the capture heuristics noticed but did not have permission to keep.
-   *
-   * In the panel payload rather than folded into `active`, because they are a question
-   * for the user, not a memory: a candidate has no scope, no guard, and no claim on
-   * recall until someone accepts it.
-   */
-  candidates: CandidateState[]
+  active: Memory[]
+  pendingExpiry: PendingExpiryEntry[]
   totals: {
     active: number
-    superseded: number
-    contradicted: number
-    withGuard: number
-    verified: number
-    unverified: number
-    candidates: number
+    pendingExpiry: number
   }
+  /** Wall-clock of the most recent extraction run; null before the first. */
+  lastExtractionAt: number | null
+  /** Wall-clock of the most recent consolidation run; null before the first. */
+  lastConsolidationAt: number | null
+  /** Where project and user memories live on disk. */
+  locations: { project: string }
+}
+
+export interface AutoDreamState {
+  lastConsolidationAt: number
+  sessionCount: number
+  lastSessionScanAt: number
+  lastPid: number
 }

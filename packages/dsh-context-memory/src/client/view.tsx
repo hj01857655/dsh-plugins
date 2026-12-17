@@ -1,23 +1,30 @@
 /**
- * Pure rendering half of the contextMemory page. Uses shared UI kit.
+ * Pure rendering half of the contextMemory page.
+ *
+ * Layout: a memory console. A left rail filters by population (all / pending
+ * expiry) and carries the type counts; the main area holds search, the storage
+ * location and the memory feed. Consolidation runs automatically in the
+ * background; there is no manual trigger in the panel.
+ *
  * @module client/view
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 
-import type { MemoryState, PanelPayload, RecallHit } from '../types.js'
+import type {
+  Memory,
+  MemoryType,
+  PanelPayload,
+  PendingExpiryEntry,
+  RecallHit,
+} from '../types.js'
 import {
-  Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal,
-  SectionTitle, Select, Spinner, StatCard, ToastProvider, tableStyles,
-  usePanel, useToast,
+  Badge, Button, Card, CodeBlock, ConfirmDialog, EmptyState, Field, Input,
+  Modal, Select, Spinner, Textarea, ToastProvider, usePanel, useToast,
 } from './ui.js'
 
-/**
- * The translate seat the host injects for this plugin's namespace, taken from the
- * official type so the panel and its registration agree on one key domain.
- */
 export type Translate = TranslateNS<'contextMemory'>
 export interface PanelProps { t: Translate }
 
@@ -25,317 +32,539 @@ const PANEL_PATH = '/api/context-memory.panel'
 const RECALL_PATH = '/api/context-memory.recall'
 const REMEMBER_PATH = '/api/context-memory.remember'
 const FORGET_PATH = '/api/context-memory.forget'
-const PREFS_PATH = '/api/context-memory.prefs'
-const STATS_PATH = '/api/context-memory.stats'
-const CANDIDATES_PATH = '/api/context-memory.candidates'
+const EXPIRY_PATH = '/api/context-memory.expiry'
 
-/** The prefs payload the host route returns; numeric fields travel with the booleans. */
-interface PrefsDto {
-  autoCapture: boolean
-  recallInject: boolean
-  harvest?: boolean
-  reverifyIntervalMs?: number
+const BORDER = 'var(--dsw-alias-border-l2)'
+const SURFACE = 'var(--dsw-alias-bg-layer-2)'
+const MUTED = 'var(--dsw-alias-label-tertiary)'
+const TEXT = 'var(--dsw-alias-label-primary)'
+const TONE = {
+  warning: 'var(--dsw-alias-state-warn-primary)',
+  error: 'var(--dsw-alias-state-error-primary)',
+} as const
+
+/** Type → rail accent color and label key. */
+const TYPE_META: Record<MemoryType, { label: 'typeUser' | 'typeFeedback' | 'typeProject' | 'typeReference'; accent: string; icon: string }> = {
+  user: { label: 'typeUser', accent: 'var(--dsw-alias-state-business-primary)', icon: '👤' },
+  feedback: { label: 'typeFeedback', accent: 'var(--dsw-alias-state-warn-primary)', icon: '🔁' },
+  project: { label: 'typeProject', accent: 'var(--dsw-alias-state-success-primary)', icon: '📁' },
+  reference: { label: 'typeReference', accent: 'var(--dsw-alias-label-tertiary)', icon: '🔗' },
 }
 
-/** Host default for the re-check interval; the panel falls back to it before prefs arrive. */
-const DEFAULT_REVERIFY_MS = 24 * 60 * 60 * 1000
+/** The rail's two populations: everything, or the pending-expiry queue. */
+type Filter = 'all' | 'expiry'
 
-/**
- * The intervals offered in the panel. Four discrete choices rather than a free number:
- * the question a person answers is "how fast does this project move", not a millisecond
- * count, and the host clamps anything outside a sane range anyway.
- */
-const REVERIFY_CHOICES = [
-  { ms: 60 * 60 * 1000, labelKey: 'reverifyHourly' },
-  { ms: 24 * 60 * 60 * 1000, labelKey: 'reverifyDaily' },
-  { ms: 7 * 24 * 60 * 60 * 1000, labelKey: 'reverifyWeekly' },
-  { ms: 30 * 24 * 60 * 60 * 1000, labelKey: 'reverifyMonthly' },
-] as const satisfies readonly { ms: number; labelKey: keyof typeof import('./locales.js').zh }[]
+function dayOf(ms: number): string {
+  const date = new Date(ms)
+  return `${String(date.getFullYear())}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
 
-export function checkLabel(memory: MemoryState, t: Translate): string {
-  if (!memory.guard) return t('checkNone')
-  switch (memory.verification?.outcome) {
-    case 'passed': return t('checkPassed')
-    case 'violated': return t('checkViolated')
-    case 'broken': return t('checkBroken')
-    default: return t('checkPending')
+function timeOf(ms: number): string {
+  const date = new Date(ms)
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${dayOf(ms)} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+async function postJson(path: string, body?: unknown): Promise<{ ok: true; value: unknown } | { ok: false; message: string }> {
+  try {
+    const response = await fetch(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: body === undefined ? '{}' : JSON.stringify(body),
+    })
+    const text = await response.text().catch(() => '')
+    if (!response.ok) return { ok: false, message: text.length > 0 ? text : `HTTP ${response.status}` }
+    try {
+      const value = JSON.parse(text) as unknown
+      return { ok: true, value }
+    } catch {
+      return { ok: true, value: null }
+    }
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) }
   }
 }
 
-export function provenance(memory: MemoryState): string {
-  // Scope first: the same sentence can be held in both logs with the same id, so without
-  // it two rows would read identically and the "forget" button beside them would be a
-  // coin flip over which log it retires.
-  return [memory.scope, memory.source, memory.sessionId !== undefined ? `session ${memory.sessionId}` : null, memory.step !== undefined ? `step ${String(memory.step)}` : null].filter((part) => part !== null).join(' · ')
+// ─── Layout primitives ────────────────────────────────────────
+
+const consoleStyle: CSSProperties = { display: 'flex', flex: 1, minHeight: 0, background: 'var(--dsw-alias-bg-layer-1)' }
+
+const railStyle: CSSProperties = {
+  width: 224, flexShrink: 0, display: 'flex', flexDirection: 'column',
+  borderRight: `1px solid ${BORDER}`, background: 'var(--dsw-alias-bg-layer-1)',
+  padding: '16px 12px', gap: 3,
 }
 
-/** A row key that is unique across scopes, where the id alone is not. */
-export function memoryKey(memory: MemoryState): string {
-  return `${memory.scope}:${memory.id}`
+const mainStyle: CSSProperties = { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', minHeight: 0, background: 'var(--dsw-alias-bg-layer-2)' }
+
+const topbarStyle: CSSProperties = {
+  display: 'flex', alignItems: 'center', gap: 10, padding: '14px 24px',
+  borderBottom: `1px solid ${BORDER}`, background: 'var(--dsw-alias-bg-layer-1)',
 }
 
-function AddMemoryModal({ t, onClose, onAdded }: { t: Translate; onClose: () => void; onAdded: () => void }): ReactNode {
+const feedStyle: CSSProperties = { flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain', padding: '20px 24px 40px' }
+const feedInnerStyle: CSSProperties = { display: 'flex', flexDirection: 'column', gap: 24, maxWidth: 780, margin: '0 auto' }
+
+const groupTitleStyle: CSSProperties = {
+  display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600, color: TEXT,
+  letterSpacing: 0.2,
+}
+
+const memoryCardStyle: CSSProperties = {
+  borderRadius: 12, border: `1px solid ${BORDER}`, background: SURFACE,
+  borderLeftWidth: 3, overflow: 'hidden',
+}
+
+// ─── Left rail ───────────────────────────────────────────────
+
+function Rail({ payload, filter, onFilter, t }: {
+  payload: PanelPayload
+  filter: Filter
+  onFilter: (filter: Filter) => void
+  t: Translate
+}): ReactNode {
+  const counts: Record<Filter, number> = {
+    all: payload.totals.active,
+    expiry: payload.totals.pendingExpiry,
+  }
+  const items: { key: Filter; label: string; icon: string; show: boolean }[] = [
+    { key: 'all', label: t('filterAll'), icon: '🗂', show: true },
+    { key: 'expiry', label: t('pendingExpiry'), icon: '⏳', show: payload.totals.pendingExpiry > 0 },
+  ]
+  const total = payload.active.length
+  const byType = (type: MemoryType): number =>
+    payload.active.filter((memory) => memory.type === type).length
+  const types: MemoryType[] = ['user', 'feedback', 'project', 'reference']
+  return (
+    <aside style={railStyle}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '2px 8px 16px' }}>
+        <span style={{ fontSize: 18 }}>🧠</span>
+        <strong style={{ fontSize: 14, letterSpacing: 0.2 }}>{t('title')}</strong>
+      </div>
+
+      {items.filter((item) => item.show).map((item) => {
+        const on = filter === item.key
+        return (
+          <button
+            key={item.key}
+            type="button"
+            onClick={() => onFilter(item.key)}
+            style={{
+              display: 'flex', alignItems: 'center', gap: 10, width: '100%',
+              padding: '9px 10px', borderRadius: 9, cursor: 'pointer', fontFamily: 'inherit',
+              border: 'none', background: on ? 'var(--dsw-alias-interactive-bg-hover-accent)' : 'transparent',
+              color: on ? TEXT : MUTED, fontSize: 13, fontWeight: on ? 600 : 400, textAlign: 'left',
+              transition: 'background 0.12s ease',
+            }}
+          >
+            <span style={{ width: 18, textAlign: 'center' }}>{item.icon}</span>
+            <span style={{ flex: 1 }}>{item.label}</span>
+            <span style={{
+              fontSize: 11, minWidth: 20, textAlign: 'center', padding: '1px 6px', borderRadius: 8,
+              background: on ? 'var(--dsw-alias-bg-layer-2)' : 'transparent', color: on ? TEXT : MUTED,
+            }}>{counts[item.key]}</span>
+          </button>
+        )
+      })}
+
+      <div style={{ marginTop: 16, padding: '14px 8px 4px', borderTop: `1px solid ${BORDER}` }}>
+        <div style={{ fontSize: 10.5, fontWeight: 600, color: MUTED, letterSpacing: 0.6, textTransform: 'uppercase', marginBottom: 10 }}>
+          {t('typeDistribution')}
+        </div>
+        {total > 0 && (
+          <div style={{ display: 'flex', height: 6, borderRadius: 3, overflow: 'hidden', marginBottom: 12, background: 'var(--dsw-alias-bg-layer-2)' }}>
+            {types.map((type) => {
+              const count = byType(type)
+              if (count === 0) return null
+              return <div key={type} style={{ width: `${(count / total) * 100}%`, background: TYPE_META[type].accent }} />
+            })}
+          </div>
+        )}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+          {types.map((type) => (
+            <div key={type} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: MUTED }}>
+              <span style={{ width: 7, height: 7, borderRadius: '50%', background: TYPE_META[type].accent, flexShrink: 0 }} />
+              <span style={{ flex: 1 }}>{t(TYPE_META[type].label)}</span>
+              <span style={{ color: byType(type) > 0 ? TEXT : MUTED, fontWeight: byType(type) > 0 ? 600 : 400 }}>{byType(type)}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div style={{ marginTop: 'auto', paddingTop: 14, borderTop: `1px solid ${BORDER}`, display: 'flex', flexDirection: 'column', gap: 5 }}>
+        {(payload.lastExtractionAt !== null || payload.lastConsolidationAt !== null) && (
+          <div style={{ fontSize: 10.5, color: MUTED, lineHeight: 1.6 }}>
+            {payload.lastExtractionAt !== null && <div>{t('lastExtraction')}: {timeOf(payload.lastExtractionAt)}</div>}
+            {payload.lastConsolidationAt !== null && <div>{t('lastConsolidation')}: {timeOf(payload.lastConsolidationAt)}</div>}
+          </div>
+        )}
+        <div style={{ fontSize: 10, color: MUTED, lineHeight: 1.5, wordBreak: 'break-all', opacity: 0.75 }} title={payload.locations.project}>
+          📁 {payload.locations.project}
+        </div>
+      </div>
+    </aside>
+  )
+}
+
+// ─── Memory card ─────────────────────────────────────────────
+
+function MemoryCard({ memory, t, onEdit, onForget }: {
+  memory: Memory; t: Translate; onEdit: () => void; onForget: () => void
+}): ReactNode {
+  const meta = TYPE_META[memory.type]
+  return (
+    <div
+      style={{ ...memoryCardStyle, borderLeftColor: meta.accent, padding: '13px 16px', display: 'flex', gap: 12, alignItems: 'flex-start' }}
+    >
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 13.5, fontWeight: 600, color: TEXT, wordBreak: 'break-word' }}>{memory.name}</span>
+          <Badge color={memory.type === 'user' ? 'info' : memory.type === 'feedback' ? 'warning' : memory.type === 'project' ? 'success' : 'default'}>
+            {meta.icon} {t(meta.label)}
+          </Badge>
+        </div>
+        {memory.description.length > 0 && (
+          <div style={{ fontSize: 12.5, color: MUTED, marginTop: 5, lineHeight: 1.55, wordBreak: 'break-word' }}>{memory.description}</div>
+        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 8, fontSize: 11, color: MUTED }}>
+          <span>{dayOf(memory.updated)}</span>
+          {memory.recalledCount !== undefined && memory.recalledCount > 0 && (
+            <span>· {t('recalledTimes').replace('{count}', String(memory.recalledCount))}</span>
+          )}
+          {memory.pin === true && <span>· 📌</span>}
+        </div>
+      </div>
+      <div style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
+        <Button variant="ghost" size="sm" onClick={onEdit} title={t('editMemory')} aria-label={t('editMemory')}>编辑</Button>
+        <Button variant="ghost" size="sm" onClick={onForget} title={t('forget')} aria-label={t('forget')} style={{ color: TONE.error }}>删除</Button>
+      </div>
+    </div>
+  )
+}
+
+function MemoryFeed({ payload, onEdit, onForget, onAdd, t }: {
+  payload: PanelPayload
+  onEdit: (memory: Memory) => void
+  onForget: (memory: Memory) => void
+  onAdd: () => void
+  t: Translate
+}): ReactNode {
+  return (
+    <div style={feedInnerStyle}>
+      {(['user', 'feedback', 'project', 'reference'] as MemoryType[]).map((type) => {
+        const memories = payload.active.filter((memory) => memory.type === type)
+        if (memories.length === 0) return null
+        return (
+          <section key={type}>
+            <div style={{ ...groupTitleStyle, marginBottom: 8 }}>
+              <span style={{ color: TYPE_META[type].accent }}>{TYPE_META[type].icon}</span>
+              {t(TYPE_META[type].label)}
+              <span style={{ fontSize: 11.5, color: MUTED, fontWeight: 400 }}>{memories.length}</span>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {memories.map((memory) => (
+                <MemoryCard
+                  key={memory.name}
+                  memory={memory}
+                  t={t}
+                  onEdit={() => onEdit(memory)}
+                  onForget={() => onForget(memory)}
+                />
+              ))}
+            </div>
+          </section>
+        )
+      })}
+      {payload.active.length === 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '56px 20px', textAlign: 'center' }}>
+          <div style={{ fontSize: 44, opacity: 0.35, marginBottom: 16 }}>📭</div>
+          <div style={{ fontSize: 14, fontWeight: 600, color: TEXT, marginBottom: 8 }}>{t('empty')}</div>
+          <p style={{ margin: '0 0 20px', maxWidth: 420, fontSize: 12.5, color: MUTED, lineHeight: 1.7 }}>{t('emptyHint')}</p>
+          <Button variant="primary" size="sm" onClick={onAdd}>➕ {t('addMemory')}</Button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ─── Expiry feed ─────────────────────────────────────────────
+
+function ExpiryFeed({ entries, onApprove, onReject, t }: {
+  entries: PendingExpiryEntry[]; onApprove: () => void; onReject: () => void; t: Translate
+}): ReactNode {
+  return (
+    <div style={feedInnerStyle}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+        <div style={{ ...groupTitleStyle, color: TONE.warning }}>⏳ {t('expiryTitle')}</div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <Button variant="danger" size="sm" onClick={onApprove}>{t('approveExpiry')}</Button>
+          <Button variant="secondary" size="sm" onClick={onReject}>{t('rejectExpiry')}</Button>
+        </div>
+      </div>
+      <p style={{ margin: '0 0 10px', fontSize: 12, color: MUTED }}>{t('expiryHint')}</p>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        {entries.map((entry) => (
+          <div key={entry.name} style={{ ...memoryCardStyle, borderLeftColor: TONE.warning, padding: '13px 16px' }}>
+            <div style={{ flex: 1 }}>
+              <strong style={{ fontSize: 13, color: TEXT }}>{entry.name}</strong>
+              <div style={{ fontSize: 11.5, color: MUTED, marginTop: 3 }}>
+                [{entry.type}] {entry.ageDays}d / ttl {entry.ttlDays ?? t('ttlInfinite')}
+              </div>
+              {entry.reason.length > 0 && <div style={{ fontSize: 11.5, color: MUTED, marginTop: 3 }}>{t('reason')}: {entry.reason}</div>}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+// ─── Search block ───────────────────────────────────────────
+
+function SearchBlock({ hits, error, t }: { hits: RecallHit[] | null; error: string | null; t: Translate }): ReactNode {
+  if (hits === null && error === null) return null
+  const rows = hits ?? []
+  return (
+    <section>
+      <div style={{ ...groupTitleStyle, marginBottom: 8 }}>🔍 {t('searchResults')}</div>
+      {error !== null ? (
+        <Card><p role="alert" style={{ margin: 0, fontSize: 12.5, color: TONE.error }}>{t('searchFailed')}: {error}</p></Card>
+      ) : rows.length === 0 ? <EmptyState message={t('noResults')} /> : (        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {rows.map((hit) => (
+            <div key={hit.memory.name} style={{ ...memoryCardStyle, borderLeftColor: 'var(--dsw-alias-state-business-primary)', padding: '13px 16px' }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 600, color: TEXT }}>{hit.memory.name}</div>
+                <div style={{ fontSize: 12, color: MUTED, marginTop: 2 }}>{hit.memory.description}</div>
+                <div style={{ fontSize: 11, color: MUTED, marginTop: 4 }}>{hit.why}</div>
+              </div>
+              <Badge color="info">{hit.score.toFixed(2)}</Badge>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
+// ─── Memory modal ────────────────────────────────────────────
+
+function MemoryModal({ t, memory, onClose, onSaved }: {
+  t: Translate; memory: Memory | null; onClose: () => void; onSaved: () => void
+}): ReactNode {
   const toast = useToast()
-  const [text, setText] = useState('')
-  const [subject, setSubject] = useState('')
-  const [kind, setKind] = useState('fact')
-  const [adding, setAdding] = useState(false)
+  const [name, setName] = useState(memory?.name ?? '')
+  const [description, setDescription] = useState(memory?.description ?? '')
+  const [type, setType] = useState<MemoryType>(memory?.type ?? 'project')
+  const [content, setContent] = useState(memory?.content ?? '')
+  const [pin, setPin] = useState(memory?.pin ?? false)
+  const [ttl, setTtl] = useState(memory?.ttl === undefined ? '' : String(memory.ttl))
+  const [saving, setSaving] = useState(false)
+  const ttlDays = ttl.trim() === '' ? null : Number(ttl)
+  const ttlInvalid = ttlDays !== null && (!Number.isFinite(ttlDays) || ttlDays < 0)
 
-  const handleAdd = useCallback(async () => {
-    if (!text.trim()) return
-    setAdding(true)
+  const handleSave = useCallback(async () => {
+    if (name.trim().length === 0) { toast('error', t('nameRequired')); return }
+    if (content.trim().length === 0) { toast('error', t('contentRequired')); return }
+    if (ttlInvalid) { toast('error', t('ttlInvalid')); return }
+    setSaving(true)
     try {
-      const r = await fetch(REMEMBER_PATH, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, subject: subject || undefined, kind, source: 'user' }) })
-      if (r.ok) { toast('success', t('memoryAdded')); onAdded(); onClose() }
-    } finally { setAdding(false) }
-  }, [text, subject, kind, t, toast, onAdded, onClose])
+      const result = await postJson(REMEMBER_PATH, {
+        name: name.trim(),
+        description: description.trim().length > 0 ? description.trim() : content.trim().slice(0, 120),
+        type,
+        content,
+        pin,
+        ...(ttl.trim() === '' ? {} : { ttl: Number(ttl) }),
+        source: 'user',
+      })
+      if (result.ok) { toast('success', t('memoryAdded')); onSaved(); onClose() }
+      else toast('error', `${t('addFailed')}: ${result.message}`)
+    } finally {
+      setSaving(false)
+    }
+  }, [name, description, type, content, memory, pin, ttl, t, toast, onSaved, onClose])
 
   return (
-    <Modal title={t('addMemory')} onClose={onClose} width={500}
+    <Modal title={memory === null ? t('addMemory') : t('editMemory')} onClose={onClose} width={560}
       footer={<><Button variant="secondary" onClick={onClose}>{t('cancel')}</Button>
-        <Button variant="primary" disabled={adding || !text.trim()} onClick={handleAdd}>{adding ? <Spinner size={14} /> : null} {t('add')}</Button></>}>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <Field label={t('memoryText')}><Input value={text} onChange={(e) => setText(e.target.value)} placeholder={t('memoryTextPlaceholder')} /></Field>
-        <Field label={t('subjectOptional')}><Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder={t('subjectPlaceholder')} /></Field>
-        <Field label={t('kind')}>
-          <Select value={kind} onChange={(e) => setKind(e.target.value)} style={{ width: '100%' }}>
-            <option value="fact">{t('kindFact')}</option>
-            <option value="decision">{t('kindDecision')}</option>
-            <option value="preference">{t('kindPreference')}</option>
-            <option value="pitfall">{t('kindPitfall')}</option>
+        <Button variant="primary" disabled={saving} onClick={handleSave}>{saving ? <Spinner size={14} /> : null} {t('save')}</Button></>}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <Field label={t('memoryName')} {...(memory !== null ? { hint: t('nameReadonlyHint') } : {})}>
+          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('namePlaceholder')} disabled={memory !== null} />
+        </Field>
+        <Field label={t('memoryDescription')}><Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder={t('descPlaceholder')} /></Field>
+        <Field label={t('memoryType')}>
+          <Select value={type} onChange={(e) => setType(e.target.value as MemoryType)} style={{ width: '100%' }}>
+            <option value="user">{t('typeUser')}</option>
+            <option value="feedback">{t('typeFeedback')}</option>
+            <option value="project">{t('typeProject')}</option>
+            <option value="reference">{t('typeReference')}</option>
           </Select>
+        </Field>
+        <Field label={t('memoryContent')}><Textarea value={content} onChange={(e) => setContent(e.target.value)} rows={8} placeholder={t('contentPlaceholder')} /></Field>
+        <Field label={t('pin')} hint={t('pinHint')}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
+            <input type="checkbox" checked={pin} onChange={(e) => setPin(e.target.checked)} />
+            <span>{t('pin')}</span>
+          </label>
+        </Field>
+        <Field label={t('ttlDays')} hint={ttlInvalid ? t('ttlInvalid') : t('ttlHint')}>
+          <Input value={ttl} onChange={(e) => setTtl(e.target.value)} placeholder={t('neverExpire')} inputMode="numeric" style={{ borderColor: ttlInvalid ? TONE.error : undefined }} />
         </Field>
       </div>
     </Modal>
   )
 }
 
-function ContextMemoryPanelInner({ t }: PanelProps): ReactNode {
+// ─── Panel ───────────────────────────────────────────────────
+
+function PanelInner({ t }: PanelProps): ReactNode {
   const { payload, error, reload } = usePanel<PanelPayload>(PANEL_PATH)
   const toast = useToast()
+  const [filter, setFilter] = useState<Filter>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [searchHits, setSearchHits] = useState<RecallHit[] | null>(null)
+  const [searchError, setSearchError] = useState<string | null>(null)
   const [searching, setSearching] = useState(false)
-  const [prefs, setPrefsState] = useState<PrefsDto | null>(null)
-  const [stats, setStats] = useState<{ pendingCandidates: number; injectedSteps: number; harvestedTurns: number; harvest: boolean } | null>(null)
-
-  const togglePref = useCallback(async (key: 'autoCapture' | 'recallInject' | 'harvest') => {
-    const r = await fetch(PREFS_PATH, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ [key]: !(prefs?.[key] ?? true) }) })
-    if (r.ok) setPrefsState(await r.json() as PrefsDto)
-  }, [prefs])
-
-  /** Numeric preferences travel through the same route; the host clamps the range. */
-  const setReverifyInterval = useCallback(async (reverifyIntervalMs: number) => {
-    const r = await fetch(PREFS_PATH, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reverifyIntervalMs }) })
-    if (r.ok) setPrefsState(await r.json() as PrefsDto)
-  }, [])
-
-  useEffect(() => { void fetch(PREFS_PATH).then(async (r) => { if (r.ok) setPrefsState(await r.json() as PrefsDto) }) }, [])
-
-  // Activity counters: cheap proof the seams are alive. Polled alongside the panel's
-  // own reload cadence rather than on a private timer, so one fetch serves both.
-  useEffect(() => {
-    void fetch(STATS_PATH).then(async (r) => { if (r.ok) setStats(await r.json() as { pendingCandidates: number; injectedSteps: number; harvestedTurns: number; harvest: boolean }) })
-  }, [payload])
-  const [addOpen, setAddOpen] = useState(false)
-  const [forgetTarget, setForgetTarget] = useState<{ id: string; reason: string; scope?: string } | null>(null)
+  const [editing, setEditing] = useState<Memory | null>(null)
+  const [modalOpen, setModalOpen] = useState(false)
+  const [forgetTarget, setForgetTarget] = useState<Memory | null>(null)
+  // Monotonic request id: a slow earlier search must not overwrite a newer one's
+  // results. Every search bumps this; a response whose id is stale is dropped.
+  const searchSeq = useRef(0)
 
   const handleSearch = useCallback(async () => {
-    if (!searchQuery.trim()) { setSearchHits(null); return }
+    const query = searchQuery.trim()
+    const seq = ++searchSeq.current
+    if (query.length === 0) { setSearchHits(null); setSearchError(null); setSearching(false); return }
     setSearching(true)
-    try { const r = await fetch(`${RECALL_PATH}?q=${encodeURIComponent(searchQuery)}&limit=10`); if (r.ok) { setSearchHits((await r.json() as { hits: RecallHit[] }).hits) } }
-    finally { setSearching(false) }
+    setSearchError(null)
+    try {
+      const response = await fetch(`${RECALL_PATH}?q=${encodeURIComponent(query)}&limit=10`)
+      if (seq !== searchSeq.current) return
+      if (response.ok) { setSearchHits((await response.json() as { hits: RecallHit[] }).hits); setSearchError(null) }
+      else { setSearchHits(null); setSearchError(String(response.status)) }
+    } catch (error) {
+      if (seq === searchSeq.current) { setSearchHits(null); setSearchError(error instanceof Error ? error.message : String(error)) }
+    } finally {
+      if (seq === searchSeq.current) setSearching(false)
+    }
   }, [searchQuery])
+
+  // Leaving the search view must drop its results, or a stale hit list lingers
+  // over whatever filter the user picks next.
+  const clearSearch = useCallback(() => {
+    searchSeq.current += 1 // invalidate any in-flight search
+    setSearchQuery('')
+    setSearchHits(null)
+    setSearchError(null)
+    setSearching(false)
+  }, [])
+
+  const changeFilter = useCallback((next: Filter) => {
+    setFilter(next)
+    clearSearch()
+  }, [clearSearch])
 
   const handleForget = useCallback(async () => {
     if (forgetTarget === null) return
-    const r = await fetch(FORGET_PATH, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(forgetTarget) })
-    if (r.ok) { toast('success', t('forgotten')); setForgetTarget(null); reload() }
+    const result = await postJson(FORGET_PATH, { name: forgetTarget.name })
+    if (result.ok) { toast('success', t('forgotten')); setForgetTarget(null); reload() }
+    else toast('error', `${t('actionFailed')}: ${result.message}`)
   }, [forgetTarget, t, toast, reload])
 
-  const decideCandidate = useCallback(async (id: string, action: 'accept' | 'dismiss') => {
-    const r = await fetch(CANDIDATES_PATH, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, action }) })
-    if (r.ok) { toast('success', action === 'accept' ? t('candidateAccepted') : t('candidateDismissed')); reload() }
+  const decideExpiry = useCallback(async (action: 'approve' | 'reject') => {
+    const result = await postJson(EXPIRY_PATH, { action })
+    if (!result.ok) { toast('error', `${t('actionFailed')}: ${result.message}`); return }
+    if (action === 'approve') toast('success', t('expiryDeleted').replace('{count}', String((result.value as { deleted: number }).deleted)))
+    reload()
   }, [t, toast, reload])
 
-  const header = (
-    <header style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 4 }}>
-      <strong style={{ fontSize: 15 }}>🧠 {t('title')}</strong>
-      <span style={{ flex: 1 }} />
-      <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>➕ {t('addMemory')}</Button>
-      <Button variant="secondary" size="sm" onClick={reload}>{t('refresh')}</Button>
-    </header>
-  )
-
-  if (error !== null) return <div style={{ maxWidth: 820 }}>{header}<Card><p role="alert" style={{ margin: 0, fontSize: 13, color: 'var(--dsw-alias-state-error-primary)' }}>{t('failed')}: {error}</p></Card></div>
-  if (payload === null) return <div style={{ maxWidth: 820 }}>{header}<div style={{ display: 'flex', justifyContent: 'center', padding: 40 }}><Spinner size={28} /></div></div>
+  if (error !== null) {
+    return (
+      <div style={consoleStyle}>
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 14 }}>
+          <div style={{ fontSize: 34, opacity: 0.4 }}>⚠️</div>
+          <div style={{ color: TONE.error, fontSize: 13, textAlign: 'center', maxWidth: 420 }}>{t('failed')}: {error}</div>
+          <Button variant="secondary" size="sm" onClick={reload}>⟳ {t('retry')}</Button>
+        </div>
+      </div>
+    )
+  }
+  if (payload === null) {
+    const shimmer = (width: string, height: number): CSSProperties => ({
+      width, height, borderRadius: 6, background: 'var(--dsw-alias-bg-layer-1)',
+    })
+    return (
+      <div style={consoleStyle}>
+        <aside style={railStyle}>
+          <div style={{ ...shimmer('70%', 16), marginBottom: 20 }} />
+          {[0, 1, 2].map((i) => <div key={i} style={{ ...shimmer('100%', 32), marginBottom: 6 }} />)}
+        </aside>
+        <div style={mainStyle}>
+          <div style={topbarStyle}><div style={shimmer('260px', 32)} /></div>
+          <div style={feedStyle}>
+            <div style={{ ...feedInnerStyle }}>
+              {[0, 1, 2, 3].map((i) => <div key={i} style={{ ...shimmer('100%', 72), borderRadius: 12 }} />)}
+            </div>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 820 }}>
-      {header}
+    <div style={consoleStyle}>
+      <Rail payload={payload} filter={filter} onFilter={changeFilter} t={t} />
 
-      {stats !== null && (stats.injectedSteps > 0 || stats.harvestedTurns > 0 || stats.pendingCandidates > 0) ? (
-        <Card title={t('activityTitle')} icon="📡">
-          <div style={{ display: 'flex', gap: 18, fontSize: 12.5, flexWrap: 'wrap' }}>
-            <span>{t('injectedSteps')}: <strong>{stats.injectedSteps}</strong></span>
-            <span>{t('harvestedTurns')}: <strong>{stats.harvestedTurns}</strong></span>
-            {stats.pendingCandidates > 0 ? (
-              <span style={{ color: 'var(--dsw-alias-state-warn-primary)' }}>
-                {t('pendingCandidates')}: <strong>{stats.pendingCandidates}</strong>
-              </span>
-            ) : null}
+      <div style={mainStyle}>
+        <div style={topbarStyle}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, maxWidth: 360 }}>
+            <div style={{ position: 'relative', flex: 1 }}>
+              <span style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', fontSize: 12, color: MUTED, pointerEvents: 'none' }}>🔍</span>
+              <Input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t('searchPlaceholder')}
+                style={{ paddingLeft: 32 }}
+                onKeyDown={(e) => { if (e.key === 'Enter') void handleSearch(); if (e.key === 'Escape') clearSearch() }}
+              />
+            </div>
+            {(searchHits !== null || searchError !== null) && (
+              <Button variant="ghost" size="sm" onClick={clearSearch} title={t('clearSearch')} aria-label={t('clearSearch')}>✕</Button>
+            )}
+            {searching && <Spinner size={14} />}
           </div>
-        </Card>
-      ) : null}
+          <span style={{ flex: 1 }} />
+          <Button variant="secondary" size="sm" onClick={() => { clearSearch(); reload() }} title={t('refresh')} aria-label={t('refresh')}>⟳</Button>
+          <Button variant="primary" size="sm" onClick={() => { setEditing(null); setModalOpen(true) }}>➕ {t('addMemory')}</Button>
+        </div>
 
-      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-        <StatCard value={payload.totals.active} label={t('active')} />
-        <StatCard value={payload.totals.verified} label={t('checkPassed')} />
-        <StatCard value={payload.totals.unverified} label={t('unverified')} />
-        <StatCard value={payload.totals.superseded} label={t('superseded')} />
-        {payload.totals.candidates > 0 && <StatCard value={payload.totals.candidates} label={t('candidates')} />}
+        <div style={feedStyle}>
+          {searchHits !== null || searchError !== null ? (
+            <SearchBlock hits={searchHits} error={searchError} t={t} />
+          ) : filter === 'expiry' ? (
+            <ExpiryFeed entries={payload.pendingExpiry} onApprove={() => void decideExpiry('approve')} onReject={() => void decideExpiry('reject')} t={t} />
+          ) : (
+            <>
+              {filter === 'all' && payload.pendingExpiry.length > 0 && (
+                <ExpiryFeed entries={payload.pendingExpiry} onApprove={() => void decideExpiry('approve')} onReject={() => void decideExpiry('reject')} t={t} />
+              )}
+              <MemoryFeed payload={payload} onEdit={(memory) => { setEditing(memory); setModalOpen(true) }} onForget={(memory) => setForgetTarget(memory)} onAdd={() => { setEditing(null); setModalOpen(true) }} t={t} />
+            </>
+          )}
+        </div>
       </div>
 
-      {/* Integration switches */}
-      <Card title={t('integration')} icon="⚙️">
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {([['autoCapture', 'autoCaptureLabel'], ['recallInject', 'recallInjectLabel'], ['harvest', 'harvestLabel']] as const).map(([key, labelKey]) => (
-            <label key={key} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
-              <input type="checkbox" checked={prefs?.[key] ?? true} onChange={() => togglePref(key)} />
-              {t(labelKey)}
-            </label>
-          ))}
-          {/* A tunable, not a constant: the useful cadence depends on how fast the project
-              moves, so the value is chosen here rather than compiled in. */}
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-            <span>{t('reverifyLabel')}</span>
-            <select
-              value={String(prefs?.reverifyIntervalMs ?? DEFAULT_REVERIFY_MS)}
-              onChange={(e) => void setReverifyInterval(Number(e.target.value))}
-              style={{ fontSize: 12.5, padding: '2px 6px' }}
-            >
-              {REVERIFY_CHOICES.map((choice) => (
-                <option key={choice.ms} value={choice.ms}>{t(choice.labelKey)}</option>
-              ))}
-            </select>
-          </label>
-          <p style={{ margin: 0, fontSize: 11.5, opacity: 0.65 }}>{t('reverifyHint')}</p>
-        </div>
-      </Card>
-
-      {/* Search */}
-      <Card title={t('search')} icon="🔍">
-        <div style={{ display: 'flex', gap: 8 }}>
-          <Input value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder={t('searchPlaceholder')}
-            onKeyDown={(e) => { if (e.key === 'Enter') handleSearch() }} />
-          <Button variant="secondary" onClick={handleSearch} disabled={searching}>{searching ? <Spinner size={14} /> : null} {t('search')}</Button>
-        </div>
-        {searchHits !== null && (
-          <div style={{ marginTop: 10 }}>
-            {searchHits.length === 0 ? <EmptyState message={t('noResults')} /> : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {searchHits.map((hit) => (
-                  <div key={hit.memory.id} style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
-                    <Badge color="info">{hit.score.toFixed(2)}</Badge>
-                    <span style={{ fontSize: 12 }}>{hit.memory.text}</span>
-                    <span style={{ fontSize: 10, opacity: 0.5 }}>— {hit.why}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-      </Card>
-
-      {/* Conflicts */}
-      {payload.conflicts.length > 0 && (
-        <>
-          <SectionTitle icon="⚠️">{t('conflicts')}</SectionTitle>
-          {payload.conflicts.map((conflict) => (
-            <Card key={conflict.subject} title={conflict.subject}>
-              {conflict.memories.map((memory) => (
-                <div key={memory.id} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-                  <code style={{ fontSize: 11 }}>{memory.id}</code>
-                  <span style={{ fontSize: 12, flex: 1 }}>{memory.text}</span>
-                  <Button variant="danger" size="sm" onClick={() => setForgetTarget({ id: memory.id, reason: `conflict resolved: ${conflict.subject}` })}>{t('resolve')}</Button>
-                </div>
-              ))}
-            </Card>
-          ))}
-        </>
+      {modalOpen && <MemoryModal t={t} memory={editing} onClose={() => setModalOpen(false)} onSaved={reload} />}
+      {forgetTarget !== null && (
+        <ConfirmDialog title={t('forget')} message={t('confirmForget')} confirmLabel={t('forget')} danger
+          onConfirm={() => { void handleForget() }} onClose={() => setForgetTarget(null)} />
       )}
-
-      {/* Candidates — statements the heuristics noticed, awaiting a decision */}
-      {payload.candidates.length > 0 && (
-        <>
-          <SectionTitle icon="💡">{t('candidates')} ({payload.candidates.length})</SectionTitle>
-          <Card>
-            <p style={{ margin: '0 0 10px', fontSize: 12, opacity: 0.7 }}>{t('candidatesHint')}</p>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {payload.candidates.map((candidate) => (
-                <div key={candidate.id} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <Badge>{candidate.kind}</Badge>
-                  {/* Where it came from decides how much weight it deserves: a tool's error
-                      line and a sentence the person typed are not the same evidence. */}
-                  <span style={{ fontSize: 11, opacity: 0.65, whiteSpace: 'nowrap' }} title={candidate.reason ?? ''}>
-                    {candidate.origin === 'turn-harvest'
-                      ? `${t('originHarvest')}${candidate.reason === undefined ? '' : ` · ${candidate.reason}`}`
-                      : t('originUserText')}
-                  </span>
-                  <span style={{ fontSize: 12, flex: 1 }}>{candidate.text}</span>
-                  <Button variant="primary" size="sm" onClick={() => void decideCandidate(candidate.id, 'accept')}>{t('accept')}</Button>
-                  <Button variant="secondary" size="sm" onClick={() => void decideCandidate(candidate.id, 'dismiss')}>{t('dismiss')}</Button>
-                </div>
-              ))}
-            </div>
-          </Card>
-        </>
-      )}
-
-      {/* Active memories */}
-      <SectionTitle icon="✅">{t('active')}</SectionTitle>
-      {payload.active.length === 0 ? <EmptyState icon="📭" message={t('empty')} /> : (
-        <Card padding={0}>
-          <table style={tableStyles.table}>
-            <thead><tr><th style={tableStyles.th}>Id</th><th style={tableStyles.th}>{t('memory')}</th><th style={tableStyles.th}>{t('kind')}</th><th style={tableStyles.th}>{t('status')}</th><th style={tableStyles.th}>{t('from')}</th><th style={tableStyles.th} /></tr></thead>
-            <tbody>
-              {payload.active.map((memory) => (
-                <tr key={memoryKey(memory)}>
-                  <td style={tableStyles.td}><code style={{ fontSize: 11 }}>{memory.id}</code></td>
-                  <td style={tableStyles.td}>{memory.text}</td>
-                  <td style={tableStyles.td}><Badge>{memory.kind}</Badge></td>
-                  <td style={tableStyles.td}>{checkLabel(memory, t)}</td>
-                  <td style={{ ...tableStyles.td, fontSize: 11, opacity: 0.6 }}>{provenance(memory)}</td>
-                  <td style={tableStyles.td}><Button variant="danger" size="sm" onClick={() => setForgetTarget({ id: memory.id, scope: memory.scope, reason: 'superseded from panel' })}>🗑</Button></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </Card>
-      )}
-
-      {payload.superseded.length > 0 && (
-        <>
-          <SectionTitle icon="📦">{t('superseded')} ({payload.superseded.length})</SectionTitle>
-          <Card padding={0}>
-            <table style={tableStyles.table}>
-              <thead><tr><th style={tableStyles.th}>Id</th><th style={tableStyles.th}>{t('memory')}</th><th style={tableStyles.th}>{t('kind')}</th><th style={tableStyles.th}>{t('status')}</th></tr></thead>
-              <tbody>
-                {payload.superseded.map((memory) => (
-                  <tr key={memoryKey(memory)}><td style={tableStyles.td}><code style={{ fontSize: 11 }}>{memory.id}</code></td><td style={tableStyles.td}>{memory.text}</td><td style={tableStyles.td}><Badge>{memory.kind}</Badge></td><td style={tableStyles.td}>{checkLabel(memory, t)}</td></tr>
-                ))}
-              </tbody>
-            </table>
-          </Card>
-        </>
-      )}
-
-      {addOpen && <AddMemoryModal t={t} onClose={() => setAddOpen(false)} onAdded={reload} />}
-      {forgetTarget !== null && <ConfirmDialog title={t('forget')} message={t('confirmForget')} confirmLabel={t('forget')} danger onConfirm={handleForget} onClose={() => setForgetTarget(null)} />}
     </div>
   )
 }
 
 export function ContextMemoryPanel({ t }: PanelProps): ReactNode {
-  return <ToastProvider><ContextMemoryPanelInner t={t} /></ToastProvider>
+  return <ToastProvider><PanelInner t={t} /></ToastProvider>
 }
