@@ -67,7 +67,7 @@ predicate compilation and evaluation), the `memory_verify` and
 conflict detection (`findConflicts`, `Conflict`), and the panel's
 verify/contradicted/conflicts tiles, feeds, modal, and rail entries. The
 manual surface now matches DevEco exactly: memory-read/write/search/delete,
-dream-trigger/approve/reject, memory_stats — plus auto extraction at turn end
+dream-trigger/approve/reject — plus auto extraction at turn end
 and gated consolidation. The panel keeps only a consolidate action.
 
 ## Unreleased — settings layer removed (DevEco parity)
@@ -159,7 +159,7 @@ Both are gated and can be disabled from the panel.
 
 **Tools.** `memory-read`, `memory-write`, `memory-search`, `memory-delete`,
 `dream-trigger`, `dream-approve`, `dream-reject`, plus dsh's `memory_verify`,
-`memory_conflicts`, `memory_stats`.
+`memory_conflicts`.
 
 **CLI.** `remember`, `list`, `recall`, `forget`, `conflicts`, `verify`, `stats`,
 `approve`, `reject`. `dream` needs a live agent and says so.
@@ -261,12 +261,6 @@ Accepting through a tool records `source: 'agent'`, not `'user'`: provenance nam
 decided, and a later "why does the agent believe this" has to distinguish a person
 confirming from the agent confirming its own proposal. `ContextMemory.accept` grew an
 optional `source` for this; the panel and CLI keep the `user` default.
-
-### `memory_stats` reports the queue
-
-The stats tool gained `pendingCandidates`, and its rendered line names the two tools that
-decide when the count is non-zero. A model that checks its own memory health now learns
-there is something to resolve instead of reading a number it cannot act on.
 
 ### `export` / `import`
 

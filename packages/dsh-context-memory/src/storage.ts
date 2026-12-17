@@ -94,7 +94,7 @@ interface ParsedFrontmatter {
 
 /**
  * Parse a transparent subset of YAML: scalars, booleans, numbers, and one level
- * of nested mapping (enough for `guard` and `verification`).
+ * of nested mapping (tolerated so older or hand-written files still load).
  */
 export function parseFrontmatter(text: string): ParsedFrontmatter | null {
   if (!text.startsWith(FRONTMATTER_FENCE)) return null

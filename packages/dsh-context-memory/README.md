@@ -48,7 +48,6 @@ DevEco's tool set, adapted to the dsh tool registry:
 | `dream-trigger` | Consolidate now (merge, dedupe, mark expired); `force` bypasses gates |
 | `dream-approve` | Delete all memories in the pending-expiry list |
 | `dream-reject` | Keep them; clear the pending list |
-| `memory_stats` | Totals by type, pending expiry, store paths |
 
 ## How it becomes automatic
 

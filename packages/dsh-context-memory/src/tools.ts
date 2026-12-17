@@ -1,7 +1,6 @@
 /**
  * Model-facing memory tools — DevEco's tool set, adapted to the dsh tool
- * registry: memory-read/write/search/delete, dream-trigger/approve/reject, and
- * memory_stats.
+ * registry: memory-read/write/search/delete and dream-trigger/approve/reject.
  *
  * Every tool returns one rendered text block. Sub-answers that need structure
  * (lists, totals) are formatted into that block here rather than exposed as a
@@ -174,23 +173,6 @@ export function registerMemoryTools(ctx: Context, options: MemoryToolOptions): v
       async execute() {
         const had = service.rejectExpiry()
         return { text: had ? 'Pending expiry cleared; all memories kept.' : 'No pending expiry to reject.' }
-      },
-    }))
-
-    toolCtx.tools.register(defineTool({
-      name: 'memory_stats',
-      description: 'Report the size and health of the memory store: totals by type, pending expiry, and where the files live.',
-      parameters: {},
-      output: textOutput,
-      async execute() {
-        const stats = service.stats()
-        const lines = [
-          `store: ${stats.logPath}`,
-          `total ${stats.total}, pending expiry ${stats.pendingExpiry}`,
-        ]
-        const byType = Object.entries(stats.byType)
-        if (byType.length > 0) lines.push(`by type: ${byType.map(([type, count]) => `${type} ${count}`).join(', ')}`)
-        return { text: lines.join('\n') }
       },
     }))
 
