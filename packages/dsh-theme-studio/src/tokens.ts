@@ -46,6 +46,12 @@ export const SURFACE_TOKEN_NAMES: readonly string[] = [
   '--dsw-alias-bg-layer-2',
   '--dsw-alias-bg-layer-3',
   '--dsw-alias-bg-module-platform',
+  // The sidebar column paints with its own token (--dsw-specific-sidebar-fill,
+  // body/body[data-ds-dark-theme] blocks) rather than bg-base; without it a
+  // preset recolors the whole app except the sidebar, which stays near-white.
+  // The wash/tint tokens derive from fill via color-mix in the host stylesheet,
+  // so overriding fill alone recolors them too.
+  '--dsw-specific-sidebar-fill',
   '--dsw-alias-interactive-bg-hover',
   '--dsw-alias-label-primary',
   '--dsw-alias-label-secondary',
@@ -63,6 +69,16 @@ export const SURFACE_TOKEN_NAMES: readonly string[] = [
   '--dsw-alias-turn-trigger-bg-hover',
   '--dsw-alias-scrollbar-bg-l2',
   '--dsw-alias-scrollbar-hover-l2',
+  // High-visibility surfaces the host paints with its own tokens; a preset
+  // that skips them leaves chat bubbles, menus and the composer at dsh-default
+  // while everything around them is already recolored.
+  '--dsw-specific-bubble',
+  '--dsw-specific-bubble-highlight',
+  '--dsw-specific-menu',
+  '--dsw-specific-input-major',
+  '--dsw-specific-sidebar-nav-item-active',
+  '--dsw-specific-sidebar-nav-item-active-accent',
+  '--dsw-alias-bg-skeleton',
 ] as const
 
 /**
@@ -179,12 +195,25 @@ export function surfaceTokens(hex: string, dark: boolean, amount = 0.15): Record
   const t = Math.max(0, Math.min(0.2, amount))
   const bg = (weight: number) => mix(hex, dark ? '#0d1017' : '#ffffff', 1 - weight * t)
   const label = (weight: number) => mix(hex, dark ? '#e8eaf0' : '#1a1d26', 0.55 + 0.25 * weight)
+  // The host's own light block paints layer-1/2/3 at the SAME shade as bg-base
+  // (all three resolve to bluish-00), while its dark block steps them brighter
+  // (875/850/800). Mirroring that split is what keeps panels reading as part
+  // of one theme: the old single ladder darkened every panel in light mode
+  // (0.55/0.8/1.0 off a 0.35 canvas) and lit them in dark mode at a rate the
+  // host never uses, which is why panels drifted off the page around them.
+  const surface = dark
+    ? { base: 0.35, layer1: 0.55, layer2: 0.8, layer3: 1.0 }
+    : { base: 0.35, layer1: 0.35, layer2: 0.35, layer3: 0.35 }
   return {
-    '--dsw-alias-bg-base': bg(0.35),
-    '--dsw-alias-bg-layer-1': bg(0.55),
-    '--dsw-alias-bg-layer-2': bg(0.8),
-    '--dsw-alias-bg-layer-3': bg(1),
-    '--dsw-alias-bg-module-platform': bg(0.7),
+    '--dsw-alias-bg-base': bg(surface.base),
+    // The sidebar column sits one shade off the canvas in BOTH host blocks
+    // (bluish-50 light / bluish-900 dark) — deeper than the canvas, never
+    // lighter, so its weight sits on the far side of base in each mode.
+    '--dsw-specific-sidebar-fill': dark ? bg(0.2) : bg(0.42),
+    '--dsw-alias-bg-layer-1': bg(surface.layer1),
+    '--dsw-alias-bg-layer-2': bg(surface.layer2),
+    '--dsw-alias-bg-layer-3': bg(surface.layer3),
+    '--dsw-alias-bg-module-platform': dark ? bg(0.8) : bg(0.42),
     '--dsw-alias-interactive-bg-hover': tint(hex, dark ? 0.12 : 0.08),
     '--dsw-alias-label-primary': label(1),
     '--dsw-alias-label-secondary': label(0.5),
@@ -196,12 +225,34 @@ export function surfaceTokens(hex: string, dark: boolean, amount = 0.15): Record
     '--dsw-alias-border-l1': dark ? 'rgba(255, 255, 255, 0.08)' : tint(hex, 0.08),
     '--dsw-alias-border-l2': dark ? 'rgba(255, 255, 255, 0.12)' : tint(hex, 0.14),
     '--dsw-alias-border-l3': dark ? 'rgba(255, 255, 255, 0.16)' : tint(hex, 0.2),
-    // A code block reads as a raised layer of the page it sits on.
-    '--dsw-alias-markdown-code-block': bg(0.5),
-    '--dsw-alias-turn-trigger-bg': bg(0.6),
+    // A code block reads as a raised layer of the page it sits on — the host
+    // paints it at the sidebar-fill shade in light mode and one step brighter
+    // in dark, so it tracks that pair rather than the layer ladder.
+    '--dsw-alias-markdown-code-block': dark ? bg(0.7) : bg(0.42),
+    '--dsw-alias-turn-trigger-bg': dark ? 'rgba(255, 255, 255, 0.08)' : bg(0.42),
     '--dsw-alias-turn-trigger-bg-hover': tint(hex, dark ? 0.14 : 0.1),
     '--dsw-alias-scrollbar-bg-l2': tint(hex, dark ? 0.06 : 0.05),
     '--dsw-alias-scrollbar-hover-l2': tint(hex, dark ? 0.18 : 0.14),
+    // Chat bubbles: the host's light block paints them as a ~3% brand tint
+    // (deepseek-50, barely off white) and its dark block at the layer-2 shade
+    // (bluish-850). The old single weight dyed light-mode bubbles 13% toward
+    // the accent — visibly deeper than the page they float on.
+    '--dsw-specific-bubble': dark ? bg(0.8) : bg(0.97),
+    '--dsw-specific-bubble-highlight': dark ? bg(0.55) : bg(0.85),
+    // Menu surfaces sit translucent over content (the host ships #f8f9fa94
+    // light / #43454a73 dark), hence the alpha wrap.
+    '--dsw-specific-menu': tint(dark ? bg(0.6) : bg(0.9), 0.94),
+    // The composer input matches the canvas in light mode and layer-2 in dark.
+    '--dsw-specific-input-major': dark ? bg(0.8) : bg(0.35),
+    // Selected sidebar rows sit one step off the sidebar fill in each mode
+    // (bluish-100 light / bluish-750 dark). Light: one step DEEPER than the
+    // fill; dark: one step LIGHTER — the host's dark ramp climbs toward the
+    // labels, so "one step off" flips sides with the mode. The accent side
+    // (deepseek-100 light / bluish-800 dark) sits between fill and active.
+    '--dsw-specific-sidebar-nav-item-active': dark ? bg(0.55) : bg(0.5),
+    '--dsw-specific-sidebar-nav-item-active-accent': dark ? bg(0.35) : bg(0.6),
+    // Skeleton shimmer: a faint tint of the accent, barely visible by design.
+    '--dsw-alias-bg-skeleton': tint(hex, dark ? 0.08 : 0.04),
     // Semantic states (--dsw-alias-state-error-* and friends) are deliberately
     // NOT derived from the accent: an error must stay an error in every theme,
     // so those keep whatever the host palette defines.

@@ -1,54 +1,43 @@
 /**
  * Where a memory lives.
  *
- * Two scopes, because "the build uses pnpm" and "answer me in Chinese" are stored in
- * different places for different reasons. A project convention is only true inside that
- * checkout and should travel with it; a working preference is true everywhere the user
- * works and should not be re-stated in every repository.
- *
- * The scope is a property of the memory, not of the installation: one log holds both,
- * and each entry is routed to the store its scope names. That keeps one fold and one
- * panel while still letting the two populations move independently.
+ * DevEco's default `storageMode: 'global'`: every project has one memory store
+ * under the harness data directory, keyed by a slug of the project path. There
+ * is no second, user-level store — the four `user`/`feedback`/`project`/
+ * `reference` types are memory *types* inside the same store.
  *
  * @module context-memory/scope
  */
 
-import { statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { readdirSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 
-/**
- * Directory names that mark the top of a project, in probe order.
- *
- * `package.json` is deliberately absent. It is the marker everyone reaches for and it is
- * the wrong one: a stray `package.json` in a home directory makes every unrelated folder
- * beneath it one project, so a scratch directory on the Desktop would share a memory log
- * with everything else in the profile. `.git` marks a checkout, and a workspace file only
- * appears at the top of a workspace, which is what a project root means here.
- *
- * This matches `dsh-agent-instructions`, whose default `projectRootMarkers` is `['.git']`.
- */
+/** Directory names that mark the top of a project, in probe order. */
 export const PROJECT_ROOT_MARKERS = ['.git', 'pnpm-workspace.yaml'] as const
 
-/** Where the user-global log lives, under the harness home. */
-export function userStoreDir(): string {
+/** Where the DevEco-style `memory-config.json` lives. */
+export function configDir(): string {
   return dshHomePath('context-memory')
+}
+
+/** Slug for a project ID, matching DevEco's `slugifyProjectID`. */
+export function slugifyProjectID(id: string): string {
+  const hash = createHash('sha256').update(id).digest('hex').slice(0, 12)
+  const safeName = id
+    .replace(/[\\/:]/g, '_')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 64)
+  return `${safeName}_${hash}`
 }
 
 /**
  * Find the top of the project containing `start`.
  *
- * Mirrors `dsh-agent-instructions`'s discovery: climb while the marker is *absent*, and
- * stop at the first directory that carries one. The difference from `process.cwd()` is
- * the whole point — a session started three levels down inside a monorepo is still the
- * same project, and two directories that are not the same project must not share a log.
- *
- * When no marker is found anywhere on the way up, `start` is its own project — which is
- * honest: there is no evidence that anything above it belongs to the same work.
- *
- * @param start - absolute directory to begin from.
- * @returns the discovered project root, or `start` when nothing marks one.
+ * Climb while the marker is absent; stop at the first directory that carries
+ * one. Without a marker `start` is its own project.
  */
 export function findProjectRoot(start: string): string {
   const origin = resolve(start)
@@ -73,7 +62,56 @@ function exists(path: string): boolean {
   }
 }
 
-/** Resolve the directory a project memory is stored under. */
-export function resolveProjectStore(cwd?: string): string {
-  return findProjectRoot(cwd !== undefined && isAbsolute(cwd) ? cwd : resolve('.'))
+/**
+ * The single store for a project, under the plugin's own home directory.
+ *
+ * dsh plugins keep their data at `dshHomePath('<plugin>', …)` (see
+ * `speech-to-text`, `office-kit`, `cua-mcp`), with no `data/` category layer.
+ * Memories live beside `memory-config.json` under `~/.dsh/context-memory/`,
+ * bucketed per project so two checkouts do not share a log — DevEco's global
+ * mode, mapped onto the dsh home convention.
+ */
+export function globalStoreDir(cwd?: string): string {
+  const root = findProjectRoot(cwd !== undefined && isAbsolute(cwd) ? cwd : resolve('.'))
+  const id = root.replace(/\\/g, '/')
+  return dshHomePath('context-memory', 'memory', slugifyProjectID(id))
+}
+
+/** One project store on disk: its slug directory and full path. */
+export interface ProjectStore {
+  slug: string
+  path: string
+}
+
+/**
+ * Every project store under the memory root, most recently written first.
+ * Read-only enumeration for the panel's store switcher: a project with no
+ * memories yet has no directory and simply does not appear.
+ */
+export function listProjectStores(): ProjectStore[] {
+  const root = dshHomePath('context-memory', 'memory')
+  const entries: ProjectStore[] = []
+  let names: string[]
+  try {
+    names = readdirSync(root)
+  } catch {
+    return entries
+  }
+  for (const name of names) {
+    const path = join(root, name)
+    try {
+      if (!statSync(path).isDirectory()) continue
+    } catch {
+      continue
+    }
+    entries.push({ slug: name, path })
+  }
+  entries.sort((a, b) => {
+    try {
+      return statSync(b.path).mtimeMs - statSync(a.path).mtimeMs
+    } catch {
+      return 0
+    }
+  })
+  return entries
 }

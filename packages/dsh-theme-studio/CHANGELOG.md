@@ -1,5 +1,60 @@
 # Changelog
 
+## Unreleased — Surface hierarchy now mirrors the host's own token blocks
+
+The derived surfaces used one weight ladder for both modes, which built a
+hierarchy the host never ships: light-mode panels darkened off a tinted canvas
+while the host paints layer-1/2/3 at the *same* shade as bg-base, and the
+sidebar fill sat *lighter* than the canvas in light mode while the host's fill
+is always one shade *deeper*. Every region therefore drifted off the page it
+floated on — sidebar, bubbles, composer and main layout visibly not one theme.
+`surfaceTokens` now mirrors the host's two blocks per token (verified against
+`@deepseek-ai/dsh-client-ui-theme/lib/client.js`): layers share the canvas in
+light and climb 875/850/800-style in dark; sidebar-fill, code block and
+turn trigger sit one step off the canvas in both modes; bubbles are a ~3% brand
+tint in light (the host's deepseek-50) and the layer-2 shade in dark; the
+composer matches the canvas in light and layer-2 in dark; selected sidebar rows
+step one off the fill, deeper in light and lighter in dark.
+
+Seven high-visibility surfaces also joined the whitelist —
+`--dsw-specific-bubble`, `--dsw-specific-bubble-highlight`,
+`--dsw-specific-menu`, `--dsw-specific-input-major`,
+`--dsw-specific-sidebar-nav-item-active(-accent)` and
+`--dsw-alias-bg-skeleton` — plus `--dsw-specific-sidebar-fill`, which the
+sidebar column paints with instead of bg-base and was the reason a preset
+recolored everything except the sidebar.
+
+## Unreleased — Plugin Manager display metadata
+
+The bundle now exports `locale/en.json` and `locale/zh.json` carrying
+`meta.title` / `meta.description` (Plugin Manager previously fell back to the
+package name and manifest description), an `icon.svg` beside the `./icon` export,
+and `engines.dsh` (`^0.3.0-rc.4`, the running version's lower bound). Runtime
+behavior is unchanged. The manifest description's preset count (12) is aligned
+with the README (14), and the README badges and source-clone link now point at
+the dsh-plugins monorepo instead of the pre-merge standalone repo.
+
+The segmented controls (density, font family, preset side) now match the
+host's own SegmentedControl: a translucent hover-fill track with a sliding
+raised pill under the selected segment, instead of the bordered box with a
+solid brand fill. New verified tokens: `--dsw-alias-label-secondary`,
+`--dsw-elevation-soft`, `--dsw-radius-md`, `--dsw-radius-sm`; the indicator's
+own `--ts-seg-*` properties are exempted from the token guard as panel-set
+properties, mirroring the host's `--dsh-segment-*` pattern.
+
+Every hardcoded border-radius left the panel: 25+ numeric values across
+`ui.tsx` and `view.tsx` (React style props and raw CSS text alike) are now
+`--dsw-radius-xs/sm/md/lg`, so the controls follow a host skin that redefines
+the radius scale instead of rendering square. The preset card and the
+primary button dropped their invented gradients/shadows for
+`--dsw-alias-button-primary-fill` and `--dsw-elevation-soft`. The segmented
+styles moved from a document-level `ensureStyles()` injection into the
+Segmented component itself — the stylesheet only ever landed when a Modal or
+Spinner opened first, leaving a directly-opened panel with bare buttons.
+`tests/ui-tokens.test.mjs` now scans both `borderRadius:` and
+`border-radius:` forms, and the guard caught the preset card's CSS-text
+hardcode that the React-form-only first version missed.
+
 ## 0.10.0
 
 **The font size is one of three now, and this plugin only ever meant one of them.**

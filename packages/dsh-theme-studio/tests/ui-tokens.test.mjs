@@ -40,6 +40,7 @@ const VERIFIED = new Set([
   '--dsw-alias-label-dimmed',
   '--dsw-alias-label-primary',
   '--dsw-alias-label-primary-inverted',
+  '--dsw-alias-label-secondary',
   '--dsw-alias-label-tertiary',
   '--dsw-alias-link',
   '--dsw-alias-state-business-primary',
@@ -52,8 +53,25 @@ const VERIFIED = new Set([
   '--dsw-alias-state-warn-tertiary',
   '--dsw-elevation-panel',
   '--dsw-elevation-prominent',
+  '--dsw-elevation-soft',
   '--dsw-font-family',
   '--dsw-font-mono',
+  '--dsw-radius-lg',
+  '--dsw-radius-md',
+  '--dsw-radius-sm',
+  '--dsw-radius-xs',
+])
+
+/**
+ * Custom properties the panel sets on its own elements and consumes in its own
+ * stylesheet — the sliding-segment indicator carries its count and index the
+ * same way the host's SegmentedControl carries `--dsh-segment-*`. The host
+ * defines none of these on body, so a "verified" entry would be a lie; they are
+ * exempted instead of verified.
+ */
+const OWN_PROPERTIES = new Set([
+  '--ts-seg-count',
+  '--ts-seg-index',
 ])
 
 /** Names an earlier version invented; they must never come back. */
@@ -87,7 +105,7 @@ test('every custom property read by the client half is a verified dsh token', ()
   const unverified = []
   for (const { file, text } of sources) {
     for (const name of variableNames(text)) {
-      if (!VERIFIED.has(name)) unverified.push(`${file}:${name}`)
+      if (!VERIFIED.has(name) && !OWN_PROPERTIES.has(name)) unverified.push(`${file}:${name}`)
     }
   }
   assert.deepEqual(unverified, [], `unverified custom properties: ${unverified.join(', ')}`)
@@ -113,6 +131,24 @@ test('no token is read with a hardcoded fallback', () => {
   assert.deepEqual(
     offenders, [],
     `these tokens carry a hardcoded fallback, which hides a missing token: ${offenders.join(', ')}`,
+  )
+})
+
+test('no control hardcodes a border-radius value', () => {
+  // Hardcoded px values leave controls square under a host skin that redefines
+  // --dsw-radius-*, which is exactly the bug the density row showed. Both forms
+  // count: the React style prop (`borderRadius: 7`) and raw CSS text inside a
+  // template literal (`border-radius:10px`) — the latter is how the preset card
+  // slipped past the first version of this guard.
+  const offenders = []
+  for (const { file, text } of sources) {
+    for (const match of text.matchAll(/border(?:Radius|-radius):\s*\d+(?:\.\d+)?(?:px)?/g)) {
+      offenders.push(`${file}:${match[0]}`)
+    }
+  }
+  assert.deepEqual(
+    offenders, [],
+    `hardcoded border-radius will not follow a host skin: ${offenders.join(', ')}`,
   )
 })
 

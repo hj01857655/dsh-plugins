@@ -55,6 +55,12 @@ const T = {
   muted: 'var(--dsw-alias-label-tertiary)',
   surface: 'var(--dsw-alias-bg-layer-1)',
   mask: 'var(--dsw-alias-bg-mask-1)',
+  // Radius follows the host's own scale (xs 4 / sm 8 / md 12 / lg 16); the
+  // panel never hardcodes a px value so a host skin cannot leave it square.
+  radiusXs: 'var(--dsw-radius-xs)',
+  radiusSm: 'var(--dsw-radius-sm)',
+  radiusMd: 'var(--dsw-radius-md)',
+  radiusLg: 'var(--dsw-radius-lg)',
 }
 
 // ─── Style injection (once) ────────────────────────────────────
@@ -67,21 +73,18 @@ function ensureStyles(): void {
 @keyframes dsh-fade-in{from{opacity:0}to{opacity:1}}
 @keyframes dsh-slide-up{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
 @keyframes dsh-spin{to{transform:rotate(360deg)}}
-.dsh-modal-overlay{animation:dsh-fade-in .15s ease}
-.dsh-modal-body{animation:dsh-slide-up .2s ease}
-.dsh-toast{animation:dsh-slide-up .2s ease}
+.dsh-modal-overlay{animation:dsh-fade-in .15s cubic-bezier(.2,.8,.2,1);backdrop-filter:blur(3px)}
+.dsh-modal-body{animation:dsh-slide-up .2s cubic-bezier(.2,.8,.2,1)}
+.dsh-toast{animation:dsh-slide-up .2s cubic-bezier(.2,.8,.2,1)}
 .dsh-spin{animation:dsh-spin .6s linear infinite}
-.ts-preset-card{cursor:pointer;border-radius:10px;padding:12px;border:1px solid var(--dsw-alias-border-l2);background:transparent;transition:transform .15s ease,box-shadow .15s ease,border-color .15s ease,background .15s ease}
-.ts-preset-card:hover{transform:translateY(-2px);box-shadow:0 3px 12px rgba(0,0,0,.10)}
+.ts-preset-card{cursor:pointer;border-radius:var(--dsw-radius-md);padding:12px;border:1px solid var(--dsw-alias-border-l2);background:transparent;transition:transform .15s ease,box-shadow .15s ease,border-color .15s ease,background .15s ease}
+.ts-preset-card:hover{transform:translateY(-2px);box-shadow:var(--dsw-elevation-soft)}
 .ts-preset-card.is-selected{border:2px solid var(--dsw-alias-brand-primary);background:var(--dsw-alias-interactive-bg-hover-accent)}
-.ts-seg{display:inline-flex;border-radius:8px;overflow:hidden;border:1px solid var(--dsw-alias-border-l2)}
-.ts-seg-btn{cursor:pointer;border:none;padding:7px 16px;font-size:13px;font-weight:500;font-family:inherit;background:transparent;color:inherit;transition:background .15s ease,color .15s ease}
-.ts-seg-btn:hover{background:var(--dsw-alias-interactive-bg-hover)}
-.ts-seg-btn.is-active{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-inverted)}
-.ts-seg-btn:focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:-2px}
   `
   document.head.appendChild(el)
 }
+
+export { ensureStyles }
 
 // ─── Modal ─────────────────────────────────────────────────────
 export function Modal({
@@ -126,7 +129,7 @@ export function Modal({
         className="dsh-modal-body"
         style={{
           background: T.surface,
-          borderRadius: 14,
+          borderRadius: T.radiusLg,
           boxShadow: 'var(--dsw-elevation-prominent)',
           width: `min(92vw, ${width}px)`,
           maxHeight: '85vh',
@@ -157,7 +160,7 @@ export function Modal({
               color: T.muted,
               padding: '0 4px',
               lineHeight: 1,
-              borderRadius: 4,
+              borderRadius: T.radiusXs,
             }}
             aria-label="Close"
           >
@@ -244,9 +247,9 @@ export function Button({
 } & ButtonHTMLAttributes<HTMLButtonElement>): ReactNode {
   const base: CSSProperties = {
     cursor: 'pointer',
-    borderRadius: 7,
+    borderRadius: T.radiusSm,
     fontWeight: 500,
-    transition: 'all 0.15s ease',
+    transition: 'all 0.2s cubic-bezier(0.2, 0.8, 0.2, 1)',
     border: 'none',
     display: 'inline-flex',
     alignItems: 'center',
@@ -256,7 +259,14 @@ export function Button({
     fontFamily: 'inherit',
   }
   const variants: Record<string, CSSProperties> = {
-    primary: { background: T.accent, color: T.inverted },
+    // A faint top-highlight over the accent reads as depth without inventing a
+    // second color — the same trick glossy system buttons use.
+    primary: {
+      // Plain accent fill like the host's own primary button; the invented
+      // top-highlight gradient read as off-brand in every host skin.
+      background: T.accent,
+      color: T.inverted,
+    },
     secondary: {
       background: T.bg,
       color: T.text,
@@ -295,7 +305,7 @@ export function Card({
   return (
     <div
       style={{
-        borderRadius: 10,
+        borderRadius: T.radiusMd,
         border: `1px solid ${T.border}`,
         background: T.bg,
         overflow: 'hidden',
@@ -343,7 +353,7 @@ export function StatCard({
         minWidth: 90,
         textAlign: 'center',
         padding: '14px 10px',
-        borderRadius: 10,
+        borderRadius: T.radiusMd,
         border: `1px solid ${T.border}`,
         background: T.bg,
       }}
@@ -380,7 +390,7 @@ export function Badge({
       style={{
         display: 'inline-block',
         padding: '2px 9px',
-        borderRadius: 10,
+        borderRadius: T.radiusMd,
         fontSize: 11,
         fontWeight: 600,
         background: c.bg,
@@ -403,14 +413,15 @@ export function Input({
       style={{
         fontSize: 13,
         padding: '8px 12px',
-        borderRadius: 7,
+        borderRadius: T.radiusSm,
         border: `1px solid ${T.border}`,
         background: T.surface,
         color: T.text,
         width: '100%',
         boxSizing: 'border-box',
         fontFamily: 'inherit',
-        outline: 'none',
+        // no outline override: the host's global :focus-visible rule draws the
+        // ring (--dsw-focus-ring-*), the same way the host's own inputs do
         transition: 'border-color 0.15s',
         ...style,
       }}
@@ -433,13 +444,14 @@ export function Select({
       style={{
         fontSize: 13,
         padding: '8px 12px',
-        borderRadius: 7,
+        borderRadius: T.radiusSm,
         border: `1px solid ${T.border}`,
         background: T.surface,
         color: T.text,
         cursor: 'pointer',
         fontFamily: 'inherit',
-        outline: 'none',
+        // no outline override: the host's global :focus-visible rule draws the
+        // ring (--dsw-focus-ring-*), the same way the host's own inputs do
         ...style,
       }}
     >
@@ -459,14 +471,15 @@ export function Textarea({
       style={{
         fontSize: 13,
         padding: '8px 12px',
-        borderRadius: 7,
+        borderRadius: T.radiusSm,
         border: `1px solid ${T.border}`,
         background: T.surface,
         color: T.text,
         width: '100%',
         boxSizing: 'border-box',
         fontFamily: 'inherit',
-        outline: 'none',
+        // no outline override: the host's global :focus-visible rule draws the
+        // ring (--dsw-focus-ring-*), the same way the host's own inputs do
         resize: 'vertical',
         lineHeight: 1.5,
         ...style,
@@ -514,7 +527,7 @@ export function ToastProvider({ children }: { children: ReactNode }): ReactNode 
               className="dsh-toast"
               style={{
                 padding: '12px 18px',
-                borderRadius: 8,
+                borderRadius: T.radiusSm,
                 fontSize: 13,
                 fontWeight: 500,
                 boxShadow: 'var(--dsw-elevation-panel)',
@@ -663,7 +676,7 @@ export function CodeBlock({
         maxHeight,
         overflow: 'auto',
         padding: 10,
-        borderRadius: 7,
+        borderRadius: T.radiusSm,
         background: T.bg,
         border: `1px solid ${T.border}`,
         margin: 0,
@@ -691,7 +704,7 @@ export function ProgressBar({
         width: '100%',
         height,
         background: T.bgHover,
-        borderRadius: 5,
+        borderRadius: T.radiusXs,
         overflow: 'hidden',
         position: 'relative',
       }}
@@ -701,7 +714,7 @@ export function ProgressBar({
           width: `${Math.min(pct, 100)}%`,
           height: '100%',
           background: color ?? T.accent,
-          borderRadius: 5,
+          borderRadius: T.radiusXs,
           transition: 'width 0.3s ease',
         }}
       />

@@ -1,5 +1,409 @@
 # Changelog
 
+## Unreleased — skills carry a category layer (DevEco parity)
+
+Skill storage moved from the flat `<root>/<name>/SKILL.md` to DevEco's
+`<root>/<category>/<name>/SKILL.md` layout: `SkillRecord.category`,
+`isCategoryName` (same kebab grammar as the name), a `category:` frontmatter
+line written and parsed on round-trip, and every store method category-first
+(`read`/`write`/`delete`/`writeFile`/`removeFile`/`readFile`). `list()`
+reads both layouts — legacy flat files read back under `general` — and
+sorts by category then name, with an optional category filter. The model-facing
+tools follow DevEco's schema: `skill-manage` takes a required `category` for
+every action, `skill-list` filters by category, `skill-view` requires
+category + name. The panel's skill feed groups by category and the viewer
+fetches `?category=&name=`. The five real skills on disk were migrated into
+`reverse-engineering/` and the placeholder residue was deleted.
+
+## Unreleased — /auto-skill slash command (DevEco parity)
+
+The manual distillation entry is now a slash command like DevEco's: registered
+through `ctx.commands.register` (`@deepseek-ai/dsh-command-auto-skill`,
+inject `commands`), the handler runs `reviewSkillsNow` against the session of
+the exact agent whose UI received the command — not whichever agent happened
+to be first in the list. All three entries (command, `skill-review-trigger`
+tool, panel button) share one path and one `skills.enabled` gate. New deps:
+`@deepseek-ai/dsh-commands`, `@deepseek-ai/dsh-brand`.
+
+## Unreleased — skill review forks review the conversation they are meant to distill
+
+The review forks are unseeded (`agents.create` without `seed`, per the same
+contract as the memory fork), but the prompt carried only the review
+instructions — no conversation text. The child therefore reviewed nothing and
+answered `nothing-to-save`; the two placeholder skills written earlier today were
+exactly that artifact. All three review paths (auto skill fork, combined fork,
+manual entry) now inline the current turn's rows (`[role] text`, 4000-char cap)
+into the fork's first message, matching the extraction prompt's shape. The
+manual entry is also gated on `skills.enabled` inside `reviewSkillsNow` itself,
+so the panel button and the `skill-review-trigger` tool share one gate.
+
+## Unreleased — manual skill distillation button (DevEco /auto-skill parity)
+
+The procedural-memory modal gains a `distill this conversation` button
+(footer, alongside Done): POST `/api/context-memory.review` runs the same
+`reviewSkillsNow` the tool runs, toasts the written count, and refreshes the
+list. The rail's skills entry is always rendered now (it was gated on
+`skills.length > 0`, so with zero skills — the state most needing the modal —
+the entry never appeared). Routes smoke test updated to the new count (10).
+
+## Unreleased — recall injects memory bodies (DevEco parity)
+
+The pre-step injection block now carries the memory bodies, not one-line
+summaries: `### name (type)` + content, matching DevEco's `getMemoriesForPrompt`
+shape — a recalled memory the model only sees as a name+description row is a
+pointer, not knowledge. Two caps replace the single char budget:
+`maxInjectItemChars` (2000, a long memory cannot eat the budget) and
+`maxInjectChars` (2000 → 6000, sized for bodies). Items are visited in score
+order, so the drop order is relevance order. The renderer is extracted as
+`buildRecallInjectionBlock` (pure, exported) with four tests pinning the body
+shape, per-item truncation, budget drop order, and the empty-hit header.
+
+## Unreleased — recall call counts reach the panel
+
+`recalls.jsonl` was append-only with no reader: `recordRecall` wrote rows but
+`allMemories()` never loaded them, so panel memories carried no `recalledCount`
+and the feed card's "recalled N×" line never rendered. `MemoryStorage.recallCounts()`
+now aggregates the log per name, and the panel payload enriches each memory with
+its count when non-zero. Counts are best-effort: a torn row is skipped, a missing
+log means all-zero.
+
+## Unreleased — settings panel in the web UI
+
+The five switches now have a UI: a ⚙️ button in the panel topbar opens a
+settings modal with one toggle per switch (memory master / recall / extraction /
+auto dream / skill), each showing its source (config or default) and a one-line
+explanation. Toggling POSTs `/api/context-memory.config`, which writes the
+dotted key into `memory-config.json` via `writeMemoryConfigSwitch`; the plugin
+hot-reloads on mtime, so the next request runs on the new value — no restart.
+This is the DSH counterpart of DevEco's TUI Memory settings panel, which had no
+UI here before the switches were wired.
+
+## Unreleased — the effective switches are now actually enforced
+
+The config-declared switches that had no gating point are wired:
+`memory.enabled` gates the prompt index section and the explicit capture pass;
+`memoryRecall.enabled` gates recall injection (combined with the master switch);
+`autoDream.enabled` gates automatic consolidation at turn end (the manual
+`dream-trigger` tool stays available either way). Each reads through the
+config-refresh closure, so a hot-reload takes effect without a restart.
+Previously these three reported "on" while controlling nothing.
+
+## Unreleased — CLI `config` command
+
+`dsh-context-memory config` prints the plugin's own switch set — memory
+(master), recall, extraction, auto dream, skill — with each one's effective
+value (config file wins, otherwise the plugin default), the dotted config key,
+and the source. Written against DSH's config shape, not copied from DevEco's
+panel labels.
+
+## Unreleased — dropped `visibleRecall` / `visibleWrite`
+
+In DevEco these gate TUI chat decoration only: `visibleWrite` queues the
+"📝 Memory 'x' created" notice and decorates the memory-write tool title
+(`index.ts:1471-1484`), `visibleRecall` does the same for memory-search
+(`index.ts:1048-1052`, `1532-1539`), and both notices are delivered through the
+`experimental.text.complete` hook as chat prefix text (`index.ts:1363-1368`).
+DSH tools return plain text blocks with no title/metadata decoration surface
+and the host exposes no text-complete hook, so there was no counterpart to
+port — the fields, defaults, CLI rows and README entry are gone. Removing them
+changes no behavior.
+
+## Unreleased — skill system opt-in switches (DevEco parity)
+
+`SkillConfig` gains the two upstream switches: `enabled` (the whole skill
+system — tools, manual review, prompt injection) and `autoTrigger` (the
+count-based background review), both defaulting to `false` as in DevEco's
+`DEFAULT_PLUGIN_CONFIG.skills`. Previously the system was unconditionally on:
+`SKILLS_GUIDANCE` was injected every session and skill reviews fired on
+`reviewInterval` regardless of config. Now: the guidance section registers only
+when enabled; `skill-manage` / `skill-review-trigger` stay registered but answer
+with an enable hint until configured on; auto-triggering additionally requires
+`autoTrigger` (`shouldTriggerExtraction` parity with DevEco `skills/trigger.ts`).
+Tools read the switch through a getter so a config hot-reload is honored at
+execute time.
+
+## Unreleased — cumulative extraction threshold (DevEco parity)
+
+Ported DevEco Code's `extractionThreshold.ts`: extraction now triggers only
+after N messages + M turns since last extraction (default: 5 messages + 3 turns),
+not every turn. New module `src/extraction-threshold.ts` exports state management
+functions (`shouldTriggerExtraction`, `incrementTurnCounter`, `resetTurnCounter`,
+`incrementSkillCounter`, `resetSkillCounter`, `markExtractionStarted`,
+`markExtractionCompleted`). The `turn/end` handler increments counters and checks
+the cumulative threshold before allowing extraction; counters reset on completion.
+`types.ts` gains `enabled: boolean` in `ExtractionConfig` to match DevEco's
+`extraction.enabled` switch. Default config: `{ enabled: true, minMessages: 5, throttle: 3 }`.
+
+## Unreleased — one store, not two: storageFor resolves the session cwd
+
+`storageFor()` with no argument fell through to `globalStoreDir(undefined)` →
+`resolve('.')` → the process cwd, so a bare call wrote to the profile directory
+while callers passing `activeCwd()` wrote to the session bucket — two stores.
+`storageFor()` now defaults its cwd to `activeCwd()` (the active session's
+checkout) for every caller, and `panelStorage()` is `storageFor()`. Regression
+test asserts a `remember` without `cwd` lands in the active session bucket.
+
+## Unreleased — store under the plugin home, not a `data/` category
+
+The store moved from `$DSH_HOME/data/context-memory/memory/<slug>/` to
+`$DSH_HOME/context-memory/memory/<slug>/`, beside `memory-config.json`. dsh
+plugins keep data at `dshHomePath('<plugin>', …)` (`speech-to-text`,
+`office-kit`, `cua-mcp`), with no `data/` category layer; the earlier path
+invented one. Still one bucket per project, matching DevEco's global mode.
+
+## Unreleased — write-time deduplication
+
+One fact restated under five names used to become five memory files. DevEco
+relies on prompt instructions plus same-name overwrite and has no algorithmic
+dedup, so a model that renames a fact slips past it. Added `src/dedup.ts`:
+before writing, the store compares the incoming name + description against
+existing memories and folds a match into the earliest record (name and
+description kept from the first, body merged under `## Refinement`). Two rules,
+either sufficient — equal normalized names, or ≥2 shared distinctive ASCII name
+tokens (`dsh asar read`); otherwise IDF-weighted token containment ≥ 0.4 over
+name + description. Same-name writes still replace the body (panel edits). The
+extraction fork also gains a `memory_read` tool and a prompt step to check
+existing memories before writing, matching DevEco's fork. Validated against the
+real 27-memory log: it folds all five `asar/read-tool` copies and the
+`only-do-what-was-asked` cluster while leaving unrelated memories separate.
+
+## Unreleased — DevEco global store layout
+
+Memories now live in one global store per project under
+`$DSH_HOME/data/context-memory/memory/<projectID-slug>/`, matching DevEco's
+default `storageMode: 'global'` and its `slugifyProjectID` naming. The
+invented `user` scope is gone (`MemoryScope` type, `scope` fields and CLI/
+tool/HTTP parameters): `user` remains only a memory type inside the same
+store. `configDir()` still holds `memory-config.json` under
+`$DSH_HOME/context-memory`. Panel payload and client drop the user-store
+location; `memory-config.json` stays where it was.
+
+## Unreleased — writes follow the session checkout
+
+Extraction wrote through `remember()` / `applyOperations()` with no cwd, so
+project memories landed in the harness process cwd (`~/.dsh/profiles/desktop/.memory`)
+while recall read the active session checkout (`<project>/.memory`). Writes now
+carry the session cwd end to end: `remember()` accepts an optional `cwd`,
+forked child `memory_write` passes `session.header.cwd`, fallback and dream
+`applyOperations` pass the same cwd, `runDream` uses the session store, and
+all panel-facing service reads use `panelStorage()` (active session) instead
+of `storageFor()` (process cwd). Regression test asserts a fork child's writes
+reach the session checkout.
+
+## Unreleased — guard/verify/conflict subsystem removed (DevEco parity)
+
+DevEco's memory plugin has no verification concept at all (`verify` / `guard` /
+`conflict` / `contradicted`: zero hits in its source), so the ported plugin
+drops the whole self-invented subsystem: `guard.ts` (statement → filesystem
+predicate compilation and evaluation), the `memory_verify` and
+`memory_conflicts` tools, the `verify` / `extract` panel routes and buttons,
+`Memory.guard` / `Memory.verification` frontmatter fields, `verify.jsonl`,
+conflict detection (`findConflicts`, `Conflict`), and the panel's
+verify/contradicted/conflicts tiles, feeds, modal, and rail entries. The
+manual surface now matches DevEco exactly: memory-read/write/search/delete,
+dream-trigger/approve/reject — plus auto extraction at turn end
+and gated consolidation. The panel keeps only a consolidate action.
+
+## Unreleased — settings layer removed (DevEco parity)
+
+The invented `prefs.json` layer, the `prefs`/`setPrefs` service methods and
+route, and the panel's Settings modal are gone. DevEco exposes no memory
+settings UI; its tunables live in `memory-config.json`, which this plugin
+already reads and hot-reloads (`~/.dsh/context-memory/memory-config.json`,
+DevEco shape: `memory` / `expiry` / `extraction` / `autoDream` /
+`memoryRecall` / `semanticSelection`). The recall injection now reads the
+DevEco fields directly (`memoryRecall.maxRecall`, `maxInjectChars`,
+`minRelevanceScore`) instead of the invented `recallTopK` / `recallCharBudget`
+shadows. The periodic re-verification scheduler (`reverifyIntervalMs`) — not a
+DevEco mechanism — is removed with it; verification stays on-demand via
+`memory_verify` or the panel button. The panel is a console: filters, metric
+tiles, actions, feed, search, and a read-only locations line. Per dsh-doc
+practices, tunables belong in config, not a bespoke panel prefs layer.
+
+## Unreleased — feature switches removed
+
+The four core pipelines are unconditional; they run because the plugin exists,
+not because a flag is on. Removed: `autoCapture`, `recallInject`,
+`autoExtract`, `autoDream` — from `StoredPrefs`/`loadPrefs` (`src/prefs.ts`),
+from `ExtractionConfig`/`AutoDreamConfig` (`src/types.ts`), from the five
+runtime gates in `src/index.ts` (capture loop, `agent/pre-step` injection,
+`runExtraction`, `runDream`, `turn/end` dispatch), from the panel's
+`PrefsDto` and the four SettingsModal checkboxes (`src/client/view.tsx`),
+and from the zh/en locale pairs. Only tuning parameters remain
+(`recallCharBudget`, `recallTopK`, `reverifyIntervalMs`, plus the
+extraction/dream thresholds). A user who wants a pipeline off uninstalls the
+plugin; the settings modal no longer offers a half-memory mode.
+
+## Unreleased — session isolation & resource bounds
+
+Four defects found by review (all verified against the runtime):
+
+- **Per-session throttles (P1).** Extraction and re-verification windows were
+  single values shared by every live session, so one busy session suppressed
+  another session's extraction for its whole window. Throttles are now per
+  session (`SessionThrottle`), with a global floor (60 s) between any two
+  extractions as a storm guard; `agent/disposed` releases a session's stamps.
+- **Bounded containers (P2).** `instances` (per project), `sessionsSeen`, and
+  `injectedMessageIds` grew without bound in long-lived processes. They are now
+  FIFO-capped (64 / 1024 / 64); an evicted entry rebuilds correctly on next
+  access, and agent disposal drops the session's entries.
+- **Lazy retrieval (P3).** `agent/pre-step` rebuilt the `MemoryRetrieval` (and
+  its selector closure) on every step. It now rebuilds only when the config
+  fingerprint changes — a 100-step session pays one build.
+- **Docs (P4).** README documents the `Config` fields, the priority
+  (panel `prefs.json` > patch-layer `config` > built-in defaults), and the
+  `cordis.patch.yml` example row.
+- **Panel rewrite.** The panel was redesigned as a memory console: a left
+  rail filters by population (all / active / contradicted / pending expiry /
+  conflicts) and shows per-type counts; the main area holds metric tiles,
+  the quick actions (verify / extract / consolidate) and the memory feed.
+  Settings moved into a modal. The memory modal now exposes `pin` and `ttl`
+  (the backend always supported them), and the verify results modal consumes
+  the full `VerifySummary.results` — guard predicate plus output — instead of
+  discarding it after a toast. `panel()` payload now carries the
+  extraction/consolidation timestamps and the on-disk `locations`.
+## 2.0.0 — DevEco memory architecture rewrite
+
+Full rewrite following DevEco Code's memory plugin (`packages/opencode/src/plugin/memory`).
+
+**Model.** A memory is now a named, typed Markdown document (`user` / `feedback` /
+`project` / `reference`) with a one-line description, frontmatter timestamps, optional
+`pin` and `ttl`, and (dsh's contribution) a compiled filesystem `guard` plus its latest
+verification result. The append-only events log is retired; existing `events.jsonl` files
+are left in place and are not read by 2.0.0.
+
+**Storage.** One `.md` per memory under the project's `.memory/` or `$DSH_HOME/context-memory/`,
+plus a `MEMORY.md` index rebuilt on every write. Writes are atomic. Verification history
+goes to `verify.jsonl`, recall counters to `recalls.jsonl`, TTL proposals to
+`.pending-expiry.json`, and consolidation gates to `.auto-dream-state.json`.
+
+**System prompt.** The memory index, type descriptions, explicit save/correction/delete
+triggers, the "before recommending" rule, and the relative-date rule are registered as a
+system prompt section (`ctx.systemPrompt.section`), matching DevEco's injected block.
+
+**Retrieval.** BM25 (`Intl.Segmenter`, Chinese and English equally) with type and recency
+boosts; optional LLM semantic selection through `ctx.llm.stream`, with keyword fallback.
+
+**Automation.** Turn ends run in-process memory extraction (DevEco's extraction prompt,
+JSON operation reply) and periodic consolidation (merge, dedupe, TTL expiry proposal).
+Both are gated and can be disabled from the panel.
+
+**Expiry.** Two-step: consolidation writes `.pending-expiry.json`; `dream-approve` /
+`dream-reject` (tools) or the panel's buttons decide.
+
+**Tools.** `memory-read`, `memory-write`, `memory-search`, `memory-delete`,
+`dream-trigger`, `dream-approve`, `dream-reject`, plus dsh's `memory_verify`,
+`memory_conflicts`.
+
+**CLI.** `remember`, `list`, `recall`, `forget`, `conflicts`, `verify`, `stats`,
+`approve`, `reject`. `dream` needs a live agent and says so.
+
+**Panel.** Typed sections, verification badges, pending-expiry card, integration toggles
+(auto capture / recall injection / auto extraction / auto dream), and manual
+verify/extract/dream buttons.
+
+## Unreleased
+
+**A disputed subject is no longer offered as guidance.**
+
+When two active records share a subject and disagree, `recall` could still rank the
+better-scoring side into the guidance rows while the same injection reported the subject
+as an unresolved conflict. The model was told both "rely on this" and "this is open".
+
+Subjects in conflict are now removed from the ranked guidance rows and reach the model
+only through the conflict block, where both sides are visible. `memory_recall` with an
+explicit query still returns them, because a caller asking what is *recorded* should see
+the disagreement; the push path is the one that must not pick a side.
+
+### Switches survive a restart
+
+The panel's switches lived in closure variables, so every restart silently reverted them
+to their defaults. They now persist to `$DSH_HOME/context-memory/prefs.json`, written
+atomically and validated field by field on read; an unreadable or read-only home keeps the
+default behaviour instead of failing the plugin. A partial patch saves the merged state,
+so toggling one switch cannot erase another.
+
+### The number of injected memories is a switch
+
+`recallTopK` caps how many guidance rows a recall block may carry (1–20, default 5). The
+character budget caps total size; this caps count, which decides whether the one memory
+that mattered survives a query that matched twenty short ones.
+
+### Staleness follows the kind of claim
+
+Recency now decays on a per-kind horizon instead of one 90-day window, mapped from
+DevEco's memory TTLs: `preference` never ages, `pitfall` 180 days, `decision` 90 days,
+`fact` 30 days. An expired memory is not deleted — the log is evidence — it simply stops
+collecting free recency credit, so an old fact can still win on overlap.
+
+## 1.2.0
+
+**A proposal now says where it came from, the re-check cadence is a choice instead of a
+constant, and the user-global log can leave the machine.**
+
+1.0 and 1.1 built a review queue and handed the agent the ability to work it. What the
+queue still withheld was the one fact a reviewer needs to decide: whether the sentence
+came from the person or from a tool.
+
+### Candidate origin
+
+`Candidate` gained `origin` (`user-text` | `turn-harvest`) and, for harvested proposals,
+`reason` (`error` | `command` | `discovery`). The panel shows a per-row badge, `candidates`
+prints it, and both stay silent in the ordinary case: a capture-seam proposal omits
+`origin` entirely, so records written before 1.2 read exactly as before and the log keeps
+the smallest shape that still says the right thing.
+
+The two seams are not equally strong evidence — a failed command's error line is a
+different claim from a sentence someone typed — and a queue that showed only the text
+forced the reviewer to reconstruct that from memory.
+
+### The re-check interval is a pref
+
+`REVERIFY_INTERVAL_MS` was a 24-hour constant. How stale a checkable memory may get is a
+property of the project — a repo under active edit wants hours, a dormant one wants days —
+so it became `reverifyIntervalMs` with a one-minute floor (below that, the pre-step's own
+throttle is the real answer). The panel offers hourly / daily / weekly / monthly; the CLI
+and any other caller can set it through the same route.
+
+### `export` / `import` cover the global log
+
+Both commands took `--scope user` (`--global` also accepted). The user-global log is the
+one that most needs a backup: it holds the preferences that follow a person across
+projects, and it is the only log a checkout cannot carry. Import keeps its cross-scope
+deduplication — a statement already declared global is not written into the project log
+as well.
+
+## 1.1.0
+
+**The agent can finish the review loop itself, the queue depth is visible to it, and a
+log can leave the machine that wrote it.**
+
+1.0 made the harvest propose. Until now only the panel and the CLI could decide, which
+left the model able to see a growing queue and unable to act on it — the one population
+in the plugin that a session reaches but cannot resolve.
+
+### `memory_accept` / `memory_dismiss`
+
+Two tools that act on exactly one pending candidate. `memory_accept` records the
+statement as a memory, optionally overriding `kind` and `scope`; `memory_dismiss`
+retires the proposal so the same sentence is not offered again. Both report a miss
+(`ok: false` plus a reason) rather than throwing when the id is unknown or already
+decided, and neither can write a memory the queue never held — the id must name an open
+candidate, which is the same gate the panel uses.
+
+Accepting through a tool records `source: 'agent'`, not `'user'`: provenance names who
+decided, and a later "why does the agent believe this" has to distinguish a person
+confirming from the agent confirming its own proposal. `ContextMemory.accept` grew an
+optional `source` for this; the panel and CLI keep the `user` default.
+
+### `export` / `import`
+
+`events.jsonl` was always the portable artifact — the fold reproduces every state from it
+alone. Two CLI commands make that usable: `export <file>` copies the project log,
+`import <file>` merges another log in, skipping events whose id the project already
+holds, so re-importing an overlapping backup is a no-op and a fresh machine inherits the
+history without duplicates.
+
 ## 1.0.0
 
 **The memory now tends itself: a finished turn's tool results join the review queue on

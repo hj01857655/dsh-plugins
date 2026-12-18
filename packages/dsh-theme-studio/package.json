@@ -1,7 +1,7 @@
 {
   "name": "dsh-theme-studio",
-  "version": "0.10.0",
-  "description": "Customize the dsh UI theme: 12 accent presets, dark-mode aware accents with a contrast guard, density, font family, animation toggle, and raw design-token overrides.",
+  "version": "2.0.0",
+  "description": "Customize the dsh UI theme: 14 accent presets, dark-mode aware accents with a contrast guard, density, font family, animation toggle, and raw design-token overrides.",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -14,11 +14,15 @@
       "types": "./lib/client.d.ts",
       "default": "./lib/theme-studio.web.js"
     },
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
     "./package.json": "./package.json"
   },
   "files": [
     "lib",
     "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
     "README.md",
     "CHANGELOG.md"
   ],
@@ -56,7 +60,8 @@
   },
   "homepage": "https://github.com/hj01857655/dsh-plugins/tree/main/packages/dsh-theme-studio#readme",
   "engines": {
-    "node": ">=20"
+    "node": ">=20",
+    "dsh": "^0.3.0-rc.4"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.0.5"
