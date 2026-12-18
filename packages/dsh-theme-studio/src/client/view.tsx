@@ -9,14 +9,14 @@
  * The preview renders with real dsh tokens, not fallbacks: a wrong token looks
  * wrong in the preview too, instead of being masked by a hardcoded color.
  *
- * Border radius is intentionally absent — dsh hardcodes radius per component
- * and ships no radius token, so there is no honest way to offer that control.
+ * Border radius follows the host's `--dsw-radius-*` scale rather than a
+ * hardcoded value, so a host skin cannot leave the panel's controls square.
  *
  * @module client/view
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 
 import type { CustomTheme, Density, FontFamily, ThemePreferences } from '../types.js'
@@ -29,7 +29,7 @@ import { PRESETS } from '../themes.js'
 import { resolveOverrides } from '../apply.js'
 import { useApplyBridge } from './index.js'
 import {
-  Badge, Button, Card, ConfirmDialog, Field, Input, Modal, SectionTitle, Textarea,
+  ensureStyles, Badge, Button, Card, ConfirmDialog, Field, Input, Modal, SectionTitle, Textarea,
   ToastProvider, useToast,
 } from './ui.js'
 
@@ -87,7 +87,7 @@ function PresetPane({ tokens }: {
       {/* Window chrome: one accent dot + a title bar */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
         <span style={{ width: 6, height: 6, borderRadius: '50%', background: color('--dsw-alias-button-primary-fill') }} />
-        <span style={{ flex: 1, height: 4, borderRadius: 2, background: color('--dsw-alias-label-tertiary'), opacity: 0.45 }} />
+        <span style={{ flex: 1, height: 4, borderRadius: 'var(--dsw-radius-xs)', background: color('--dsw-alias-label-tertiary'), opacity: 0.45 }} />
       </div>
       {/* User bubble: accent, right-aligned */}
       <div style={{
@@ -100,17 +100,17 @@ function PresetPane({ tokens }: {
         borderRadius: '8px 8px 8px 2px', background: color('--dsw-alias-bg-layer-2'),
         border: `1px solid ${color('--dsw-alias-border-l2')}`,
       }}>
-        <div style={{ height: 3, width: '88%', borderRadius: 2, background: color('--dsw-alias-label-secondary'), opacity: 0.6 }} />
-        <div style={{ height: 3, width: '56%', borderRadius: 2, marginTop: 3, background: color('--dsw-alias-label-tertiary'), opacity: 0.5 }} />
+        <div style={{ height: 3, width: '88%', borderRadius: 'var(--dsw-radius-xs)', background: color('--dsw-alias-label-secondary'), opacity: 0.6 }} />
+        <div style={{ height: 3, width: '56%', borderRadius: 'var(--dsw-radius-xs)', marginTop: 3, background: color('--dsw-alias-label-tertiary'), opacity: 0.5 }} />
       </div>
       {/* Composer: input bar with an accent send pill */}
       <div style={{
         marginTop: 'auto', display: 'flex', alignItems: 'center', gap: 4, padding: '4px 5px',
-        borderRadius: 6, background: color('--dsw-alias-bg-layer-1'),
+        borderRadius: 'var(--dsw-radius-sm)', background: color('--dsw-alias-bg-layer-1'),
         border: `1px solid ${color('--dsw-alias-border-l2')}`,
       }}>
-        <span style={{ flex: 1, height: 3, borderRadius: 2, background: color('--dsw-alias-label-tertiary'), opacity: 0.4 }} />
-        <span style={{ width: 12, height: 7, borderRadius: 4, background: color('--dsw-alias-button-primary-fill') }} />
+        <span style={{ flex: 1, height: 3, borderRadius: 'var(--dsw-radius-xs)', background: color('--dsw-alias-label-tertiary'), opacity: 0.4 }} />
+        <span style={{ width: 12, height: 7, borderRadius: 'var(--dsw-radius-xs)', background: color('--dsw-alias-button-primary-fill') }} />
       </div>
     </div>
   )
@@ -197,7 +197,7 @@ function PresetCard({ preset, selected, onClick }: {
     >
       <div
         style={{
-          display: 'flex', height: 64, marginBottom: 8, borderRadius: 7,
+          display: 'flex', height: 64, marginBottom: 8, borderRadius: 'var(--dsw-radius-sm)',
           overflow: 'hidden', border: '1px solid var(--dsw-alias-border-l2)',
         }}
       >
@@ -216,7 +216,7 @@ function PresetCard({ preset, selected, onClick }: {
           <span
             key={name}
             style={{
-              width: 14, height: 14, borderRadius: 4, display: 'block',
+              width: 14, height: 14, borderRadius: 'var(--dsw-radius-xs)', display: 'block',
               background: swatch(name), border: '1px solid var(--dsw-alias-border-l2)',
             }}
           />
@@ -239,8 +239,36 @@ function Segmented<T extends string>({ value, options, onChange }: {
   options: { value: T; label: string }[]
   onChange: (v: T) => void
 }): ReactNode {
+  // This component owns its own stylesheet: `ensureStyles` only fires from
+  // Modal/Spinner elsewhere, so a panel opened straight into this row would
+  // otherwise render bare buttons — no track, no radius, no indicator.
+  // Component-local styles render as a React element so the rules leave the
+  // document when this control unmounts (ui-plugin.md: unmounting removes them).
+  const segStyles = (
+    <style>{`
+.ts-seg{position:relative;display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:4px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-interactive-bg-hover)}
+.ts-seg-ind{position:absolute;top:4px;left:4px;width:calc((100% - 8px - 2px * (var(--ts-seg-count) - 1)) / var(--ts-seg-count));height:calc(100% - 8px);border:0;border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-soft);transform:translateX(calc(var(--ts-seg-index) * (100% + 2px)));transition:transform 160ms ease;pointer-events:none}
+.ts-seg-btn{box-sizing:border-box;position:relative;z-index:1;height:28px;padding:0 16px;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;line-height:20px;font-weight:500;white-space:nowrap;cursor:pointer;transition:color 120ms ease}
+.ts-seg-btn:hover{color:var(--dsw-alias-label-primary)}
+.ts-seg-btn.is-active{color:var(--dsw-alias-label-primary)}
+    `}</style>
+  )
+  // The sliding indicator matches the host's own SegmentedControl: the tablist
+  // carries the segment count and selected index as custom properties, and the
+  // indicator derives its width and offset arithmetically instead of measuring
+  // the DOM. `value` '' selects nothing, which the density row needs when the
+  // host's font size matches no preset.
+  const selected = value === '' ? -1 : options.findIndex((opt) => opt.value === value)
   return (
-    <div className="ts-seg">
+    <>
+      {segStyles}
+      <div
+        className="ts-seg"
+        style={
+          { '--ts-seg-count': String(options.length), '--ts-seg-index': String(Math.max(selected, 0)) } as CSSProperties
+        }
+      >
+        <span aria-hidden="true" className="ts-seg-ind" />
       {options.map((opt) => (
         <button
           key={opt.value}
@@ -251,8 +279,9 @@ function Segmented<T extends string>({ value, options, onChange }: {
           {opt.label}
         </button>
       ))}
-    </div>
-  )
+        </div>
+      </>
+    )
 }
 
 // ─── Color row ─────────────────────────────────────────────────
@@ -268,7 +297,7 @@ function ColorRow({ value, onChange, placeholder }: {
         value={value ?? '#4d6bfe'}
         onChange={(e) => onChange(e.target.value)}
         style={{
-          width: 40, height: 40, cursor: 'pointer', borderRadius: 8,
+          width: 40, height: 40, cursor: 'pointer', borderRadius: 'var(--dsw-radius-sm)',
           border: '1px solid var(--dsw-alias-border-l2)',
         }}
       />
@@ -307,7 +336,7 @@ function PreviewArea({ t, dark, accentApplied }: {
           ] as const).map(([label, token]) => (
             <span key={label} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
               <i style={{
-                width: 18, height: 18, borderRadius: 4, display: 'block',
+                width: 18, height: 18, borderRadius: 'var(--dsw-radius-xs)', display: 'block',
                 background: token,
                 border: '1px solid var(--dsw-alias-border-l2)',
               }} />
@@ -317,7 +346,7 @@ function PreviewArea({ t, dark, accentApplied }: {
         </div>
 
         <div style={{
-          padding: 12, borderRadius: 10,
+          padding: 12, borderRadius: 'var(--dsw-radius-md)',
           border: '1px solid var(--dsw-alias-border-l2)',
           background: 'var(--dsw-alias-bg-layer-1)',
         }}>
@@ -332,7 +361,7 @@ function PreviewArea({ t, dark, accentApplied }: {
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <span style={{
-              display: 'inline-block', padding: '7px 16px', borderRadius: 7,
+              display: 'inline-block', padding: '7px 16px', borderRadius: 'var(--dsw-radius-sm)',
               background: 'var(--dsw-alias-button-primary-fill)',
               color: 'var(--dsw-alias-label-primary-inverted)',
               fontSize: 13,
@@ -340,7 +369,7 @@ function PreviewArea({ t, dark, accentApplied }: {
               {t('button')}
             </span>
             <span style={{
-              display: 'inline-block', padding: '7px 16px', borderRadius: 7,
+              display: 'inline-block', padding: '7px 16px', borderRadius: 'var(--dsw-radius-sm)',
               border: '1px solid var(--dsw-alias-border-l2)',
               fontSize: 13,
             }}>

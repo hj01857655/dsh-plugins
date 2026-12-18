@@ -10,6 +10,27 @@ behavior is unchanged. The manifest description's preset count (12) is aligned
 with the README (14), and the README badges and source-clone link now point at
 the dsh-plugins monorepo instead of the pre-merge standalone repo.
 
+The segmented controls (density, font family, preset side) now match the
+host's own SegmentedControl: a translucent hover-fill track with a sliding
+raised pill under the selected segment, instead of the bordered box with a
+solid brand fill. New verified tokens: `--dsw-alias-label-secondary`,
+`--dsw-elevation-soft`, `--dsw-radius-md`, `--dsw-radius-sm`; the indicator's
+own `--ts-seg-*` properties are exempted from the token guard as panel-set
+properties, mirroring the host's `--dsh-segment-*` pattern.
+
+Every hardcoded border-radius left the panel: 25+ numeric values across
+`ui.tsx` and `view.tsx` (React style props and raw CSS text alike) are now
+`--dsw-radius-xs/sm/md/lg`, so the controls follow a host skin that redefines
+the radius scale instead of rendering square. The preset card and the
+primary button dropped their invented gradients/shadows for
+`--dsw-alias-button-primary-fill` and `--dsw-elevation-soft`. The segmented
+styles moved from a document-level `ensureStyles()` injection into the
+Segmented component itself — the stylesheet only ever landed when a Modal or
+Spinner opened first, leaving a directly-opened panel with bare buttons.
+`tests/ui-tokens.test.mjs` now scans both `borderRadius:` and
+`border-radius:` forms, and the guard caught the preset card's CSS-text
+hardcode that the React-form-only first version missed.
+
 ## 0.10.0
 
 **The font size is one of three now, and this plugin only ever meant one of them.**
