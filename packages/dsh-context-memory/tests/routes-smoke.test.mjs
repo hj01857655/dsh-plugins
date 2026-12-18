@@ -15,6 +15,7 @@ import { createServer } from 'node:http'
 import {
   MEMORY_PANEL_PATH, MEMORY_RECALL_PATH, MEMORY_REMEMBER_PATH,
   MEMORY_FORGET_PATH, MEMORY_DREAM_PATH, MEMORY_EXPIRY_PATH,
+  MEMORY_SKILL_PATH,
   registerMemoryRoutes,
 } from '../lib/routes.js'
 
@@ -36,7 +37,13 @@ const stubService = {
     lastExtractionAt: 1_700_000_000_000,
     lastConsolidationAt: null,
     locations: { project: 'C:/data/memory/project_abc' },
+    stores: [{ slug: 'project_abc', path: 'C:/data/memory/project_abc' }],
+    skills: [{ category: 'coding', name: 'use-typescript', description: 'Default to const.' }],
   }),
+  readSkill: (category, name) => category === 'coding' && name === 'use-typescript'
+    ? { category, name, description: 'Default to const.', content: '# Use TypeScript' }
+    : undefined,
+  deleteSkill: (category, name) => category === 'coding' && name === 'use-typescript',
   recall: async () => [{ memory: sampleMemory, score: 0.9, matched: ['typescript'], why: 'type match' }],
   remember: (input) => ({ ...sampleMemory, ...input }),
   forget: () => true,
@@ -46,30 +53,41 @@ const stubService = {
   pendingExpiry: () => [],
 }
 
-/** Minimal cordis Context double: only `inject(['connection'], cb)` is used. */
+/** Minimal cordis Context double: reflect.get answers the webServer instance. */
 function installRoutes() {
   const handlers = new Map()
-  const ctx = {
-    inject: (deps, cb) => {
-      assert.deepEqual(deps, ['connection'])
-      cb({ connection: { fetch: { register: (route) => handlers.set(route.path, route) } } })
+  const taken = new Map()
+  const webServer = {
+    exact: taken,
+    register: (route) => {
+      handlers.set(route.path, route)
+      taken.set(route.path, true)
+      return () => {}
     },
   }
+  const ctx = {
+    reflect: { get: (name) => (name === 'webServer' ? webServer : undefined) },
+    effect: (fn) => fn(),
+  }
   registerMemoryRoutes(ctx, stubService)
-  assert.equal(handlers.size, 7, 'every route registered')
+  assert.equal(handlers.size, 10, 'every route registered')
   const server = createServer((req, res) => {
     const route = handlers.get(req.url.split('?')[0])
     if (route === undefined) { res.writeHead(404); res.end(); return }
-    const chunks = []
-    req.on('data', (chunk) => chunks.push(chunk))
-    req.on('end', async () => {
-      const request = new Request(`http://x${req.url}`, {
-        method: req.method, headers: req.headers, body: chunks.length > 0 ? Buffer.concat(chunks) : undefined,
-      })
-      const response = await route.fetch(request)
-      res.writeHead(response.status, { 'content-type': response.headers.get('content-type') ?? 'application/json' })
-      res.end(await response.text())
-    })
+    if (route.resource !== undefined && (req.method === 'GET' || req.method === 'HEAD')) {
+      const request = new Request(`http://x${req.url}`, { method: req.method, headers: req.headers })
+      void (async () => {
+        const response = await route.resource(request)
+        res.writeHead(response.status, { 'content-type': response.headers.get('content-type') ?? 'application/json' })
+        res.end(await response.text())
+      })().catch(() => { res.writeHead(500); res.end() })
+      return
+    }
+    if (route.handler !== undefined) {
+      void Promise.resolve(route.handler(req, res)).catch(() => { if (!res.headersSent) { res.writeHead(500); res.end() } })
+      return
+    }
+    res.writeHead(404); res.end()
   })
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)))
 }
@@ -83,7 +101,7 @@ test('panel GET returns the full PanelPayload the view consumes', async () => {
     const payload = await response.json()
     // Fields view.tsx reads, verbatim.
     assert.deepEqual(Object.keys(payload).sort(),
-      ['active', 'lastConsolidationAt', 'lastExtractionAt', 'locations', 'pendingExpiry', 'totals'])
+      ['active', 'lastConsolidationAt', 'lastExtractionAt', 'locations', 'pendingExpiry', 'skills', 'stores', 'totals'])
     assert.equal(payload.active[0].name, 'use-typescript')
     assert.equal(payload.locations.project, 'C:/data/memory/project_abc')
     assert.deepEqual(Object.keys(payload.locations), ['project'])
@@ -152,6 +170,26 @@ test('memory modal save shapes succeed (pin, ttl, types)', async () => {
       body: JSON.stringify({ name: 'a' }),
     })
     assert.equal(forget.status, 200)
+  } finally { server.close() }
+})
+
+test('skill GET reads one skill; POST deletes it', async () => {
+  const server = await installRoutes()
+  const port = server.address().port
+  try {
+    const read = await fetch(`http://127.0.0.1:${port}${MEMORY_SKILL_PATH}?category=coding&name=use-typescript`)
+    assert.equal(read.status, 200)
+    assert.equal((await read.json()).content, '# Use TypeScript')
+
+    const missing = await fetch(`http://127.0.0.1:${port}${MEMORY_SKILL_PATH}?category=coding&name=nope`)
+    assert.equal(missing.status, 404)
+
+    const del = await fetch(`http://127.0.0.1:${port}${MEMORY_SKILL_PATH}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ category: 'coding', name: 'use-typescript' }),
+    })
+    assert.equal(del.status, 200)
+    assert.deepEqual(await del.json(), { ok: true })
   } finally { server.close() }
 })
 

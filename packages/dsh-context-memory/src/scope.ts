@@ -10,7 +10,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { statSync } from 'node:fs'
+import { readdirSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
@@ -75,4 +75,43 @@ export function globalStoreDir(cwd?: string): string {
   const root = findProjectRoot(cwd !== undefined && isAbsolute(cwd) ? cwd : resolve('.'))
   const id = root.replace(/\\/g, '/')
   return dshHomePath('context-memory', 'memory', slugifyProjectID(id))
+}
+
+/** One project store on disk: its slug directory and full path. */
+export interface ProjectStore {
+  slug: string
+  path: string
+}
+
+/**
+ * Every project store under the memory root, most recently written first.
+ * Read-only enumeration for the panel's store switcher: a project with no
+ * memories yet has no directory and simply does not appear.
+ */
+export function listProjectStores(): ProjectStore[] {
+  const root = dshHomePath('context-memory', 'memory')
+  const entries: ProjectStore[] = []
+  let names: string[]
+  try {
+    names = readdirSync(root)
+  } catch {
+    return entries
+  }
+  for (const name of names) {
+    const path = join(root, name)
+    try {
+      if (!statSync(path).isDirectory()) continue
+    } catch {
+      continue
+    }
+    entries.push({ slug: name, path })
+  }
+  entries.sort((a, b) => {
+    try {
+      return statSync(b.path).mtimeMs - statSync(a.path).mtimeMs
+    } catch {
+      return 0
+    }
+  })
+  return entries
 }

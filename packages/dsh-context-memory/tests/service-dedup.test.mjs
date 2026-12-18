@@ -27,8 +27,11 @@ function fakeContext(cwd) {
         if (dep === 'connection') provided.connection = { fetch: { register: () => {} } }
         else if (dep === 'tools') provided.tools = { register: () => {} }
         else if (dep === 'systemPrompt') provided.systemPrompt = { section: () => {} }
+        else if (dep === 'commands') provided.commands = { register: () => {} }
         else provided[dep] = {}
       }
+      // The injected scope carries effect, as cordis scopes do.
+      provided.effect = (fn) => { fn() }
       cb(provided)
     },
     get: (name) => services.get(name),

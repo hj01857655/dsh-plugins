@@ -457,6 +457,27 @@ export class MemoryStorage {
     } catch { /* counters are best-effort */ }
   }
 
+  /** How many recall rows each memory name has — the panel's call counts.
+   * Rows are aggregated on read, so the log keeps its append-only shape. */
+  recallCounts(): Map<string, number> {
+    const counts = new Map<string, number>()
+    try {
+      const rows = readFileSync(join(this.dir, RECALL_LOG), 'utf8').split('\n')
+      for (const row of rows) {
+        if (row.trim().length === 0) continue
+        try {
+          const parsed = JSON.parse(row) as { names?: unknown }
+          if (!Array.isArray(parsed.names)) continue
+          for (const name of parsed.names) {
+            if (typeof name !== 'string') continue
+            counts.set(name, (counts.get(name) ?? 0) + 1)
+          }
+        } catch { /* a torn row is skipped, the rest still counts */ }
+      }
+    } catch { /* no log yet: every count is 0 */ }
+    return counts
+  }
+
   // ─── Pending expiry ─
 
   readPendingExpiry(): PendingExpiryFile | null {

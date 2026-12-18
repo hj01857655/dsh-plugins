@@ -158,6 +158,8 @@ export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
 
 /** Auto Dream (periodic consolidation) configuration. */
 export interface AutoDreamConfig {
+  /** Enable/disable automatic consolidation (default true). */
+  enabled: boolean
   /** Minimum hours between consolidations (default 24). */
   minHours: number
   /** Minimum sessions before consolidation (default 2). */
@@ -169,6 +171,7 @@ export interface AutoDreamConfig {
 }
 
 export const DEFAULT_AUTO_DREAM_CONFIG: AutoDreamConfig = {
+  enabled: true,
   minHours: 24,
   minSessions: 2,
   lockStaleMs: 1800000,
@@ -183,6 +186,8 @@ export interface ConsolidationLock {
 
 /** Auto memory extraction configuration. */
 export interface ExtractionConfig {
+  /** Whether automatic extraction is enabled. */
+  enabled: boolean
   /** Minimum messages before extraction triggers. */
   minMessages: number
   /** Throttle: minimum turns between extractions. */
@@ -192,6 +197,7 @@ export interface ExtractionConfig {
 }
 
 export const DEFAULT_EXTRACTION_CONFIG: ExtractionConfig = {
+  enabled: true,
   minMessages: 1,
   throttle: 0,
   extractionTimeoutMs: 900000,
@@ -199,6 +205,12 @@ export const DEFAULT_EXTRACTION_CONFIG: ExtractionConfig = {
 
 /** Procedural-memory (auto-skill) configuration. */
 export interface SkillConfig {
+  /** Enable/disable the skill system (tools, manual review, prompt injection).
+   * Default false — opt in via config. */
+  enabled: boolean
+  /** Enable/disable the automatic count-based review trigger. Independent of
+   * reviewInterval; background auto-triggering requires an explicit true. */
+  autoTrigger: boolean
   /** Minimum tool calls in a turn before a skill review may trigger. */
   reviewInterval: number
   /** Timeout for the skill-review fork in milliseconds. */
@@ -206,6 +218,8 @@ export interface SkillConfig {
 }
 
 export const DEFAULT_SKILL_CONFIG: SkillConfig = {
+  enabled: false,
+  autoTrigger: false,
   reviewInterval: 5,
   reviewTimeoutMs: 900000,
 }
@@ -217,20 +231,23 @@ export interface MemoryRecallConfig {
   enabled: boolean
   maxRecall: number
   recallStrategy: RecallStrategy
-  visibleRecall: boolean
-  visibleWrite: boolean
   minRelevanceScore: number
+  /** Total character budget for the injected memory block. */
   maxInjectChars: number
+  /** Per-item body cap so one long memory cannot eat the whole budget. */
+  maxInjectItemChars: number
+  /** Type priority for tie-breaks when the budget forces dropping items. */
+  injectTypePriority: Record<MemoryType, number>
 }
 
 export const DEFAULT_MEMORY_RECALL_CONFIG: MemoryRecallConfig = {
   enabled: true,
   maxRecall: 3,
   recallStrategy: 'keyword',
-  visibleRecall: true,
-  visibleWrite: true,
   minRelevanceScore: 0.3,
-  maxInjectChars: 200,
+  maxInjectChars: 6000,
+  maxInjectItemChars: 2000,
+  injectTypePriority: { user: 4, feedback: 3, project: 2, reference: 1 },
 }
 
 /** Semantic selection configuration. */
@@ -358,6 +375,12 @@ export interface PanelPayload {
   lastExtractionAt: number | null
   /** Wall-clock of the most recent consolidation run; null before the first. */
   lastConsolidationAt: number | null
+  /** Every project store on disk, most recently written first; the panel's
+   * store switcher reads this so memories from other workspaces stay
+   * reachable even when the active-session cwd resolution misses. */
+  stores: { slug: string; path: string }[]
+  /** Procedural memory: the distilled skills for the panel's project. */
+  skills: { category: string; name: string; description: string; whenToUse?: string }[]
   /** Where project and user memories live on disk. */
   locations: { project: string }
 }

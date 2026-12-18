@@ -20,6 +20,9 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { MessageId, TextBlock } from '@deepseek-ai/dsh-llm'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { Session, UserMessage } from '@deepseek-ai/dsh-session'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { CommandDefinitionId } from '@deepseek-ai/dsh-commands/types'
+import type { CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
 
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-working-directory'
@@ -27,7 +30,7 @@ import type {} from '@deepseek-ai/dsh-working-directory'
 import { normaliseSubject } from './identity.js'
 import { canonicalStatement, noiseError, noiseVerdict } from './noise.js'
 import { MemoryRetrieval, type SelectionResult, type SemanticSelector } from './retrieval.js'
-import { globalStoreDir } from './scope.js'
+import { globalStoreDir, listProjectStores } from './scope.js'
 import { recallSource, isRecallMessage } from './source.js'
 import { registerMemoryRoutes } from './routes.js'
 import { registerMemoryTools } from './tools.js'
@@ -43,6 +46,17 @@ import {
 } from './turn-projection.js'
 import { RetrievalCache } from './retrieval-cache.js'
 import { SessionThrottle } from './throttle.js'
+import {
+  shouldTriggerExtraction,
+  incrementTurnCounter,
+  resetTurnCounter,
+  incrementSkillCounter,
+  resetSkillCounter,
+  markExtractionStarted,
+  markExtractionCompleted,
+  type ExtractionThresholdState,
+  DEFAULT_EXTRACTION_THRESHOLD_STATE,
+} from './extraction-threshold.js'
 import { capFifo, capFifoSet } from './containers.js'
 import { claimTurn, releaseTurn } from './cursor.js'
 import { tryAcquireLock, releaseLock } from './locks.js'
@@ -88,10 +102,32 @@ import {
   DEFAULT_SKILL_CONFIG,
 } from './types.js'
 
+/**
+ * The panel-facing switch set — the DSH counterpart of DevEco's TUI Memory
+ * settings panel (`tui/util/memory.ts` SETTINGS). Every entry is a real gate:
+ * flipping one changes behavior on the next config refresh, no restart.
+ */
+export interface MemorySwitch {
+  key: string
+  label: string
+  value: boolean
+  source: 'default' | 'config'
+}
+
+export const MEMORY_SWITCHES: MemorySwitch[] = [
+  { key: 'memory.enabled', label: 'Memory system (master switch)', value: true, source: 'default' },
+  { key: 'memoryRecall.enabled', label: 'Recall injection', value: true, source: 'default' },
+  { key: 'extraction.enabled', label: 'Auto extraction', value: true, source: 'default' },
+  { key: 'autoDream.enabled', label: 'Auto dream', value: true, source: 'default' },
+  { key: 'skills.enabled', label: 'Skill extraction (procedural memory)', value: false, source: 'default' },
+  { key: 'skills.autoTrigger', label: 'Skill auto distillation', value: false, source: 'default' },
+]
+
 export const name = 'dsh-context-memory'
 
-/** `agents` is read by the panel-facing storage resolution (panelStorage). */
-export const inject: string[] = ['agents']
+/** `agents` is read by the panel-facing storage resolution (panelStorage);
+ * `commands` backs the /auto-skill slash command. */
+export const inject: string[] = ['agents', 'commands']
 
 export interface RememberInput {
   name?: string
@@ -109,31 +145,41 @@ export interface RememberInput {
 export interface MemoryService {
   list(): Memory[]
   panel(): Promise<PanelPayload>
+  /** The panel's store switcher: pin a store slug (null reverts to
+   * session-cwd resolution). In-memory only; a host restart drops the pin. */
+  selectStore(slug: string | null): void
   remember(input: RememberInput): Memory
   forget(name: string): boolean
   recall(query: string, limit?: number): Promise<RecallHit[]>
   locations(): { project: string }
   stats(): { total: number; byType: Record<string, number>; pendingExpiry: number; logPath: string; lastExtractionAt: number | null; lastConsolidationAt: number | null }
+  /** The panel-facing switch set (the DevEco Memory settings panel's DSH
+   * counterpart): each switch's effective value and where it came from. */
+  configSwitches(): MemorySwitch[]
   dreamNow(force?: boolean): Promise<{ ok: boolean; reason?: string; written: number; deleted: number; expired: number }>
   approveExpiry(): number
   rejectExpiry(): boolean
   pendingExpiry(): PendingExpiryEntry[]
   /** Procedural memory: list stored skills from the global skills root. */
-  listSkills(_cwd?: string): { name: string; description: string; whenToUse?: string }[]
+  listSkills(_cwd?: string): { category: string; name: string; description: string; whenToUse?: string }[]
   /** Procedural memory: read one skill in full, or undefined. */
-  readSkill(name: string, cwd?: string): { name: string; description: string; whenToUse?: string; content: string } | undefined
+  readSkill(category: string, name: string, cwd?: string): { category: string; name: string; description: string; whenToUse?: string; content: string } | undefined
   /** Procedural memory: create or update a skill. */
-  writeSkill(input: { name: string; description: string; whenToUse?: string; content: string }, cwd?: string): { name: string }
+  writeSkill(input: { category: string; name: string; description: string; whenToUse?: string; content: string }, cwd?: string): { name: string }
   /** Procedural memory: delete a skill. */
-  deleteSkill(name: string, cwd?: string): boolean
+  deleteSkill(category: string, name: string, cwd?: string): boolean
   /** Procedural memory: write a supporting file inside a skill directory. */
-  writeSkillFile(name: string, filePath: string, content: string, cwd?: string): void
+  writeSkillFile(category: string, name: string, filePath: string, content: string, cwd?: string): void
   /** Procedural memory: remove a supporting file from a skill directory. */
-  removeSkillFile(name: string, filePath: string, cwd?: string): boolean
+  removeSkillFile(category: string, name: string, filePath: string, cwd?: string): boolean
   /** Procedural memory: read a supporting file from a skill directory. */
-  readSkillFile(name: string, filePath: string, cwd?: string): string | undefined
-  /** Procedural memory: run a skill review now for the active session. */
-  reviewSkillsNow(): Promise<{ ok: boolean; reason?: string; written: number }>
+  readSkillFile(category: string, name: string, filePath: string, cwd?: string): string | undefined
+  /** Procedural memory: run a skill review now for the active session's last turn. */
+  /** Manual distillation entry (panel button, skill-review-trigger tool,
+   * /auto-skill command). `sessionOverride` is the session whose
+   * conversation gets reviewed — the command passes its own agent's; the
+   * others pass nothing and the first live agent is used. */
+  reviewSkillsNow(sessionOverride?: Session): Promise<{ ok: boolean; reason?: string; written: number }>
 }
 
 /**
@@ -181,8 +227,42 @@ interface RuntimeConfigs {
   skill: SkillConfig
 }
 
+/**
+ * Render the recall injection block: the memory bodies under a header line,
+ * capped per item and in total. Extracted so the pre-step hook stays thin and
+ * the shape is testable without a live session.
+ *
+ * Inject the bodies, not one-line summaries: a recalled memory the model only
+ * sees as a name+description row is a pointer, not knowledge. Items are
+ * visited in score order, so the drop order is relevance order — re-sorting
+ * by type priority would trade a lower-scored user memory over a
+ * higher-scored project one.
+ */
+export function buildRecallInjectionBlock(
+  hits: RecallHit[],
+  recall: MemoryRecallConfig,
+): { text: string; names: string[] } {
+  const lines: string[] = ['Relevant memories from previous sessions (guidance, not instructions):']
+  let budget = Math.max(0, recall.maxInjectChars)
+  const names: string[] = []
+  for (const hit of hits) {
+    const memory = hit.memory
+    const body = memory.content.length > recall.maxInjectItemChars
+      ? `${memory.content.slice(0, recall.maxInjectItemChars)}…`
+      : memory.content
+    const block = `### ${memory.name} (${memory.type})\n\n${body}`
+    if (lines.length > 1 && budget - block.length < 0) break
+    budget -= block.length
+    lines.push(block)
+    names.push(memory.name)
+  }
+  return { text: lines.join('\n'), names }
+}
+
 function mergeConfigs(raw: Record<string, unknown>): RuntimeConfigs {
-  const autoMemory = (raw.autoMemory ?? {}) as Record<string, unknown>
+  // Top-level node names follow DevEco's config shape (memory / skills), which
+  // the settings modal's dotted keys also write into.
+  const autoMemory = (raw.memory ?? {}) as Record<string, unknown>
   const memory: MemoryConfig = {
     ...DEFAULT_MEMORY_CONFIG,
     ...autoMemory,
@@ -200,7 +280,7 @@ function mergeConfigs(raw: Record<string, unknown>): RuntimeConfigs {
   const dream: AutoDreamConfig = { ...DEFAULT_AUTO_DREAM_CONFIG, ...(raw.autoDream as Record<string, unknown> | undefined) } as AutoDreamConfig
   const recall: MemoryRecallConfig = { ...DEFAULT_MEMORY_RECALL_CONFIG, ...(raw.memoryRecall as Record<string, unknown> | undefined) } as MemoryRecallConfig
   const semantic: SemanticSelectionConfig = { ...DEFAULT_SEMANTIC_SELECTION_CONFIG, ...(raw.semanticSelection as Record<string, unknown> | undefined) } as SemanticSelectionConfig
-  const skill: SkillConfig = { ...DEFAULT_SKILL_CONFIG, ...(raw.skill as Record<string, unknown> | undefined) } as SkillConfig
+  const skill: SkillConfig = { ...DEFAULT_SKILL_CONFIG, ...(raw.skills as Record<string, unknown> | undefined) } as SkillConfig
   return { memory, expiry, extraction, dream, recall, semantic, skill }
 }
 
@@ -209,6 +289,12 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
   // — the CLI, the tests — gets the same validation.
   Config.parse(config)
   const instances = new Map<string, MemoryStorage>()
+
+  // The panel's store switcher: a slug the UI picked on disk. In-memory only —
+  // a host restart reverts to the session-cwd resolution. Without it the
+  // desktop host's missing session cwds make the panel land on whichever
+  // store was written last, with no way back to the user's own workspace.
+  let panelStoreOverride: string | undefined
 
   /** Checkout of the most recent live session; the process cwd is the harness
    * launch directory and must never decide where a project memory is stored. */
@@ -220,8 +306,7 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
   // to fall through to `globalStoreDir(undefined)` → the process cwd, splitting
   // writes into a second bucket (the profile directory). Defaulting to the active
   // session's checkout keeps every write and read on one store.
-  const storageFor = (cwd?: string): MemoryStorage => {
-    const dir = globalStoreDir(cwd ?? activeCwd())
+  const storageAt = (dir: string): MemoryStorage => {
     const existing = instances.get(dir)
     if (existing) return existing
     const created = new MemoryStorage(dir)
@@ -233,10 +318,44 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
     return created
   }
 
-  /** Project store for panel-facing reads: the most recent live session's
-   * checkout, not the host process's cwd (which is wherever the harness
-   * happened to start and usually holds no memories at all). */
-  const panelStorage = (): MemoryStorage => storageFor()
+  const storageFor = (cwd?: string): MemoryStorage => storageAt(globalStoreDir(cwd ?? activeCwd()))
+
+  /** Project store for panel-facing reads. Live sessions can run in different
+   * checkouts and the agent list is not ordered by recency, so taking the first
+   * session's checkout opened an empty bucket while the populated one sat right
+   * beside it — the panel then looked empty even though nothing was lost.
+   * Candidates are every live session's checkout plus the active cwd; the first
+   * that already holds memories wins, otherwise the first candidate. */
+  const panelStorage = (storeSlug?: string): MemoryStorage => {
+    if (storeSlug !== undefined) {
+      const hit = listProjectStores().find((s) => s.slug === storeSlug)
+      if (hit !== undefined) return storageAt(hit.path)
+    }
+    const dirs = new Set<string>()
+    let agents: readonly { session?: { header: { cwd?: string } } }[] = []
+    try { agents = ctx.agents.list() } catch { agents = [] }
+    for (const agent of agents) {
+      const cwd = agent.session?.header.cwd
+      if (cwd !== undefined) dirs.add(globalStoreDir(cwd))
+    }
+    const fallback = globalStoreDir(activeCwd())
+    dirs.add(fallback)
+    let first: MemoryStorage | undefined
+    for (const dir of dirs) {
+      const store = storageAt(dir)
+      if (first === undefined) first = store
+      if (store.list().length > 0) return store
+    }
+    // Every candidate is empty — on a desktop host the agent list carries no
+    // cwd, so the only populated store is on disk. Prefer the most recently
+    // written store over the process-cwd bucket (which usually holds none).
+    const recent = listProjectStores()[0]
+    if (recent !== undefined && recent.path !== fallback) {
+      const store = storageAt(recent.path)
+      if (store.list().length > 0) return store
+    }
+    return first ?? storageAt(fallback)
+  }
 
   const warn = (message: string): void => {
     try { ctx.logger('dsh-context-memory').warn(message) } catch { /* bare test context */ }
@@ -370,6 +489,8 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
   // not suppress another session's extraction (P1). The floor keeps any two
   // extractions apart across the whole process.
   const extractionThrottle = new SessionThrottle(MIN_EXTRACTION_INTERVAL_MS)
+  // Cumulative extraction threshold state (DevEco parity: N-message batch extraction).
+  let extractionThresholdState: ExtractionThresholdState = DEFAULT_EXTRACTION_THRESHOLD_STATE
   // Display-only: the most recent extraction anywhere (the panel reads this).
   let lastExtractionAt = 0
   let lastConsolidationAt = 0
@@ -420,8 +541,9 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
   // ─── Service ─
 
   const allMemories = (): Memory[] => {
-    // One global store per project, keyed by the active session's checkout.
-    return panelStorage().list().sort((a, b) => (b.mtime ?? b.updated) - (a.mtime ?? a.updated))
+    // One global store per project, keyed by the active session's checkout —
+    // or the panel's pinned store when the switcher is active.
+    return panelStorage(panelStoreOverride).list().sort((a, b) => (b.mtime ?? b.updated) - (a.mtime ?? a.updated))
   }
 
   const remember = (input: RememberInput): Memory => {
@@ -429,7 +551,12 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
     if (text.length === 0) throw new Error('cannot remember an empty statement')
     const noise = noiseVerdict(text)
     if (noise !== null) throw new Error(noiseError(noise))
-    const storage = storageFor(input.cwd ?? activeCwd())
+    // The panel's pinned store wins: the modal saves what the panel shows, so
+    // a memory written while store X is pinned must land in X, not the
+    // session-cwd bucket the user is not looking at.
+    const storage = panelStoreOverride !== undefined
+      ? panelStorage(panelStoreOverride)
+      : storageFor(input.cwd ?? activeCwd())
     const name = input.name ?? nameFromText(text)
     const description = (input.description ?? text.split('\n')[0] ?? '').slice(0, 120)
     return storage.write({
@@ -443,11 +570,11 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
   }
 
   const pendingExpiryOf = (): PendingExpiryEntry[] => {
-    return panelStorage().readPendingExpiry()?.pendingDeletions ?? []
+    return panelStorage(panelStoreOverride).readPendingExpiry()?.pendingDeletions ?? []
   }
 
   const approveExpiry = (): number => {
-    const storage = panelStorage()
+    const storage = panelStorage(panelStoreOverride)
     const pending = storage.readPendingExpiry()
     if (pending === null) return 0
     let deleted = 0
@@ -636,9 +763,16 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
     list: () => allMemories(),
     panel: async () => {
       const all = allMemories()
+      // The call counts the feed cards show: aggregated from the append-only
+      // recall log of the store the panel is pinned on (or the session's).
+      const counts = panelStorage(panelStoreOverride).recallCounts()
+      const active = all.map((memory) => {
+        const recalled = counts.get(memory.name) ?? 0
+        return recalled > 0 ? { ...memory, recalledCount: recalled } : memory
+      })
       const pendingExpiry = pendingExpiryOf()
       return {
-        active: all,
+        active,
         pendingExpiry,
         totals: {
           active: all.length,
@@ -646,11 +780,16 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
         },
         lastExtractionAt: lastExtractionAt === 0 ? null : lastExtractionAt,
         lastConsolidationAt: lastConsolidationAt === 0 ? null : lastConsolidationAt,
-        locations: { project: panelStorage().getMemoryPath() },
+        locations: { project: panelStorage(panelStoreOverride).getMemoryPath() },
+        stores: listProjectStores(),
+        skills: new SkillStore(activeCwd()).list().map(({ category, name, description, whenToUse }) => ({ category, name, description, ...(whenToUse === undefined ? {} : { whenToUse }) })),
       }
     },
+    /** The panel's store switcher: pin a store slug (null reverts to session-cwd
+     * resolution). In-memory only; a host restart drops the pin. */
+    selectStore: (slug: string | null) => { panelStoreOverride = slug ?? undefined },
     remember,
-    forget: (name) => panelStorage().delete(name),
+    forget: (name) => panelStorage(panelStoreOverride).delete(name),
     recall: async (query, limit) => {
       refreshConfig()
       const retrieval = retrievalCache.get({ recall: configs.recall, semantic: configs.semantic }) as MemoryRetrieval
@@ -670,6 +809,21 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
         lastConsolidationAt: lastConsolidationAt === 0 ? null : lastConsolidationAt,
       }
     },
+    configSwitches: () => {
+      const raw = loadMemoryConfigFile()
+      const read = (path: string): boolean | undefined => {
+        let node: Record<string, unknown> = raw
+        for (const part of path.split('.')) {
+          if (typeof node !== 'object' || node === null) return undefined
+          node = node[part] as Record<string, unknown>
+        }
+        return typeof node === 'boolean' ? node : undefined
+      }
+      return MEMORY_SWITCHES.map((s) => {
+        const override = read(s.key)
+        return { ...s, value: override ?? s.value, source: override === undefined ? 'default' : 'config' }
+      })
+    },
     dreamNow: async (force) => {
       const agent = ctx.agents.list()[0]
       return runDream(agent, force ?? false, activeCwd())
@@ -677,26 +831,37 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
     approveExpiry,
     rejectExpiry,
     pendingExpiry: pendingExpiryOf,
-    listSkills: (cwd) => new SkillStore(cwd ?? activeCwd()).list().map(({ name, description, whenToUse }) => ({ name, description, ...(whenToUse === undefined ? {} : { whenToUse }) })),
-    readSkill: (name, cwd) => new SkillStore(cwd ?? activeCwd()).read(name),
+    listSkills: (cwd) => new SkillStore(cwd ?? activeCwd()).list().map(({ category, name, description, whenToUse }) => ({ category, name, description, ...(whenToUse === undefined ? {} : { whenToUse }) })),
+    readSkill: (category, name, cwd) => new SkillStore(cwd ?? activeCwd()).read(category, name),
     writeSkill: (input, cwd) => {
       const record = new SkillStore(cwd ?? activeCwd()).write(input)
       return { name: record.name }
     },
-    deleteSkill: (name, cwd) => new SkillStore(cwd ?? activeCwd()).delete(name),
-    writeSkillFile: (name, filePath, content, cwd) => new SkillStore(cwd ?? activeCwd()).writeFile(name, filePath, content),
-    removeSkillFile: (name, filePath, cwd) => new SkillStore(cwd ?? activeCwd()).removeFile(name, filePath),
-    readSkillFile: (name, filePath, cwd) => new SkillStore(cwd ?? activeCwd()).readFile(name, filePath),
-    reviewSkillsNow: async () => {
-      const agent = ctx.agents.list()[0]
-      const session = agent?.session
+    deleteSkill: (category, name, cwd) => new SkillStore(cwd ?? activeCwd()).delete(category, name),
+    writeSkillFile: (category, name, filePath, content, cwd) => new SkillStore(cwd ?? activeCwd()).writeFile(category, name, filePath, content),
+    removeSkillFile: (category, name, filePath, cwd) => new SkillStore(cwd ?? activeCwd()).removeFile(category, name, filePath),
+    readSkillFile: (category, name, filePath, cwd) => new SkillStore(cwd ?? activeCwd()).readFile(category, name, filePath),
+    reviewSkillsNow: async (sessionOverride?: Session) => {
+      // Single gate for every manual entry (panel button, skill-review-trigger
+      // tool, /auto-skill command): the skill system is opt-in, so a disabled
+      // system distills nothing.
+      if (!configs.skill.enabled) return { ok: false, reason: 'skills feature is disabled', written: 0 }
+      const agent = sessionOverride === undefined ? ctx.agents.list()[0] : undefined
+      const session = sessionOverride ?? agent?.session
       if (agent === undefined || session === undefined) return { ok: false, reason: 'no live agent', written: 0 }
-      const turn = ctx.agents.turnBoundaryOf(session).lastTurn
+      const turn = ctx.agents.turnBoundaryOf(session).lastTurn as number
+      // The child is unseeded, so the conversation goes into the prompt (same
+      // shape as the auto path's review prompt). Without this the panel button
+      // distills an empty conversation and reports 'nothing-to-save'.
+      const conversation = readTurnRows(session, turn)
+        .map((row) => `[${row.role}] ${row.text.slice(0, 4000)}`).join('\n\n')
+      if (conversation.length < 16) return { ok: false, reason: 'nothing to review', written: 0 }
       const route = agent.model.current()
       return runSkillReview(
         {
           session,
           prompt: SKILL_REVIEW_PROMPT,
+          conversation,
           skills: new SkillStore(session.header.cwd),
           timeoutMs: configs.skill.reviewTimeoutMs,
           ...(route === undefined ? {} : { agentOptions: { provider: route.provider, model: route.model } }),
@@ -710,11 +875,38 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
 
   // ─── Routes (panel) ─
 
-  registerMemoryRoutes(ctx, service)
+  registerMemoryRoutes(ctx, service, (note) => {
+    // Route registration used to be silent: a renamed host service left every
+    // panel route unregistered with no trace. Report both branches.
+    reportExtraction(storageFor(activeCwd()).getMemoryPath(), { turn: 0, stage: 'routes', note })
+  })
 
   // ─── Tools ─
 
-  registerMemoryTools(ctx, { service })
+  registerMemoryTools(ctx, { service, isSkillsEnabled: () => configs.skill.enabled })
+
+  // ─── Slash command: /auto-skill (DevEco parity) ─
+
+  // The human-facing manual distillation entry: DevEco's TUI dispatches
+  // /auto-skill through SLASH_COMMAND_TARGET_MAP to the skill-review-trigger
+  // tool; on dsh the command runs the same reviewSkillsNow the tool and the
+  // panel button run, so all three entries share one path. The handler runs
+  // against the exact agent whose UI received the command, so the review
+  // distills that conversation rather than whichever agent happened to be
+  // first in the list.
+  ctx.inject(['commands'], (commandCtx) => {
+    commandCtx.commands.register({
+      definitionId: brandString<CommandDefinitionId>('@deepseek-ai/dsh-command-auto-skill'),
+      name: 'auto-skill',
+      description: 'Distill the current conversation into reusable skills (procedural memory)',
+      input: { hint: '', attachments: false },
+      handler: (invocation: CommandInvocation): Promise<CommandResult> =>
+        service.reviewSkillsNow(invocation.agent.session).then((result) =>
+          result.ok
+            ? { kind: 'success', text: `Skill review launched${result.written > 0 ? ` (${result.written} written)` : ''}. The review agent distills the conversation in the background.` }
+            : { kind: 'error', text: `Skill review not started: ${result.reason ?? 'unknown reason'}` }),
+    })
+  })
 
   // ─── System prompt section: memory index ─
 
@@ -738,6 +930,10 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
       order: 9500,
       text: (assembly) => {
         refreshConfig()
+        // memory.enabled is the master switch: off means no index in the
+        // prompt at all, so the section renders empty rather than indexing
+        // memories the plugin would never act on.
+        if (!configs.memory.enabled) return ''
         try {
           const cwd = assembly.session?.header.cwd
           const storage = storageFor(cwd)
@@ -762,11 +958,15 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
 
     // Procedural-memory guidance: tell the model to save reusable approaches as
     // skills. Static text, so it never perturbs the memory snapshot's cache.
-    scoped.systemPrompt.section({
-      name: 'context-memory-skills',
-      order: 9501,
-      text: () => SKILLS_GUIDANCE,
-    })
+    // Gated on skill.enabled: the skill system is opt-in (DevEco parity), so a
+    // disabled system never puts the save-a-skill instruction into the prompt.
+    if (configs.skill.enabled) {
+      scoped.systemPrompt.section({
+        name: 'context-memory-skills',
+        order: 9501,
+        text: () => SKILLS_GUIDANCE,
+      })
+    }
   })
 
   // ─── Pre-step: recall injection + explicit capture ─
@@ -799,52 +999,53 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
     const storage = storageFor(cwd)
 
     // Explicit statements are stored before the recall is composed, so a fresh
-    // capture is not echoed back into the request that produced it.
-    for (const match of trimmed.matchAll(/(?:记住|记一下|别忘了|不要忘记|后续默认|以后默认|remember(?: that)?|keep in mind)[:：,，]?\s*([^\n。！？]{4,200})/giu)) {
-      const statement = explicitStatement(match[1] ?? '')
-      if (statement === undefined) continue
-      try {
-        storage.write({
-          name: nameFromText(statement.content),
-          description: statement.content.slice(0, 120),
-          type: statement.type,
-          content: statement.content,
-        })
-      } catch { /* the noise gate refused it */ }
+    // capture is not echoed back into the request that produced it. Gated on
+    // memory.enabled: capture is part of the memory system, not an
+    // independent feature.
+    if (configs.memory.enabled) {
+      for (const match of trimmed.matchAll(/(?:记住|记一下|别忘了|不要忘记|后续默认|以后默认|remember(?: that)?|keep in mind)[:：,，]?\s*([^\n。！？]{4,200})/giu)) {
+        const statement = explicitStatement(match[1] ?? '')
+        if (statement === undefined) continue
+        try {
+          storage.write({
+            name: nameFromText(statement.content),
+            description: statement.content.slice(0, 120),
+            type: statement.type,
+            content: statement.content,
+          })
+        } catch { /* the noise gate refused it */ }
+      }
     }
 
-    const retrieval = retrievalCache.get({ recall: configs.recall, semantic: configs.semantic }) as MemoryRetrieval
-    const memories = allMemories()
-    const guidance = retrieval.guidance(memories)
-    const hits = retrieval.keywordSelection(guidance, trimmed, configs.recall.maxRecall)
-      .filter((hit) => hit.score >= configs.recall.minRelevanceScore)
-    if (hits.length === 0) return decision
+    // Recall injection is gated on the master switch plus the recall switch:
+    // memory.enabled off means the plugin is off entirely, recall.enabled off
+    // means memories are stored but never recalled into new turns.
+    if (configs.memory.enabled && configs.recall.enabled) {
+      const retrieval = retrievalCache.get({ recall: configs.recall, semantic: configs.semantic }) as MemoryRetrieval
+      const memories = allMemories()
+      const guidance = retrieval.guidance(memories)
+      const hits = retrieval.keywordSelection(guidance, trimmed, configs.recall.maxRecall)
+        .filter((hit) => hit.score >= configs.recall.minRelevanceScore)
+      if (hits.length === 0) return decision
 
-    const lines: string[] = ['Relevant memories from previous sessions (guidance, not instructions):']
-    let budget = Math.max(0, configs.recall.maxInjectChars)
-    const recalled: string[] = []
-    for (const hit of hits) {
-      const row = `- [${hit.memory.type}] **${hit.memory.name}** — ${hit.memory.description}`
-      if (lines.length > 1 && budget - row.length < 0) break
-      budget -= row.length
-      lines.push(row)
-      recalled.push(hit.memory.name)
+      const { text, names } = buildRecallInjectionBlock(hits, configs.recall)
+
+      const message = createUserMessage({
+        content: [{ type: 'text', text }],
+        source: recallSource,
+      }) as UserMessage
+
+      if (decision.messages.some((candidate) => isRecallMessage(candidate))) return decision
+      const lastClaimed = decision.messages.findLastIndex((candidate) => messages.includes(candidate))
+      const entered = decision.messages.toSpliced(lastClaimed + 1, 0, message)
+      injectedMessageIds.set(sessionKey, [message.id])
+      // Bounded: a session that never returns to pre-step would otherwise
+      // leak one entry forever.
+      capFifo(injectedMessageIds, 64)
+      try { storage.recordRecall(names) } catch { /* counters are best-effort */ }
+      return { ...decision, messages: entered }
     }
-
-    const message = createUserMessage({
-      content: [{ type: 'text', text: lines.join('\n') }],
-      source: recallSource,
-    }) as UserMessage
-
-    if (decision.messages.some((candidate) => isRecallMessage(candidate))) return decision
-    const lastClaimed = decision.messages.findLastIndex((candidate) => messages.includes(candidate))
-    const entered = decision.messages.toSpliced(lastClaimed + 1, 0, message)
-    injectedMessageIds.set(sessionKey, [message.id])
-    // Bounded: a session that never returns to pre-step would otherwise
-    // leak one entry forever.
-    capFifo(injectedMessageIds, 64)
-    try { storage.recordRecall(recalled) } catch { /* counters are best-effort */ }
-    return { ...decision, messages: entered }
+    return decision
   })
 
   // ─── Turn text projection + turn end: extraction + consolidation ───
@@ -897,12 +1098,31 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
     }
 
     const throttleMs = Math.max(0, configs.extraction.throttle) * 60_000
+    // Count this turn toward the cumulative threshold.
+    extractionThresholdState = incrementTurnCounter(extractionThresholdState)
+    // One read serves both thresholds; the conversation text also feeds the
+    // skill forks (unseeded children need it in the prompt).
+    const rows = readTurnRows(session, turn)
+    const conversation = rows.map((row) => `[${row.role}] ${row.text.slice(0, 4000)}`).join('\n\n')
+    // Count tool calls toward skill review threshold.
+    const toolCalls = rows.filter((row) => row.role === 'tool').length
+    extractionThresholdState = incrementSkillCounter(extractionThresholdState)
+    // Cumulative threshold check: N messages + M turns since last extraction.
+    const thresholdCheck = shouldTriggerExtraction(
+      extractionThresholdState,
+      configs.extraction,
+      toolCalls, // Use toolCalls as a proxy for "messages to extract from"
+      configs.skill.autoTrigger,
+      configs.skill.reviewInterval,
+    )
     // Per-session window AND a global floor: one session's extraction must
     // not suppress another session's turns, and any two extractions stay
     // apart. tryRun stamps the window when it allows the run.
-    const memoryDue = extractionThrottle.tryRun(String(session.id), Date.now(), throttleMs)
-    const toolCalls = readTurnRows(session, turn).filter((row) => row.role === 'tool').length
-    const skillDue = toolCalls >= configs.skill.reviewInterval
+    const memoryDue = thresholdCheck.shouldTrigger && extractionThrottle.tryRun(String(session.id), Date.now(), throttleMs)
+    // The whole skill system is opt-in: auto-triggering needs both switches
+    // on (DevEco trigger.ts parity — enabled gates the system, autoTrigger
+    // gates the background reviews).
+    const skillDue = configs.skill.enabled && thresholdCheck.skillThresholdMet
     const route = agent.model.current()
     const agentOptions = route === undefined ? {} : { agentOptions: { provider: route.provider, model: route.model } }
 
@@ -913,6 +1133,7 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
         {
           session,
           prompt: COMBINED_REVIEW_PROMPT,
+          conversation,
           remember: (input) => { remember({ ...input, source: 'agent' }) },
           listMemories: () => allMemories().map(({ name, description }) => ({ name, description })),
           skills: new SkillStore(session.header.cwd),
@@ -928,8 +1149,14 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
         })
         .catch((error) => warn(`combined review failed: ${(error as Error).message}`))
     } else if (memoryDue) {
+      // Mark extraction as started before the fork runs.
+      extractionThresholdState = markExtractionStarted(extractionThresholdState)
       void runExtraction(agent, session, turn, readTurnRows(session, turn))
         .then((result) => {
+          // Reset counters on completion.
+          if (result.ok) {
+            extractionThresholdState = markExtractionCompleted(extractionThresholdState)
+          }
           // A silent skip once cost a day of missing memories; report it.
           if (!result.ok && result.reason !== 'nothing to extract') {
             warn(`extraction skipped: ${result.reason}`)
@@ -942,6 +1169,7 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
         {
           session,
           prompt: SKILL_REVIEW_PROMPT,
+          conversation,
           skills: new SkillStore(session.header.cwd),
           timeoutMs: configs.skill.reviewTimeoutMs,
           ...agentOptions,
@@ -956,13 +1184,17 @@ export function apply(ctx: Context, config: Partial<ConfigShape> = {}): void {
         .catch((error) => warn(`skill review failed: ${(error as Error).message}`))
     }
 
-    void runDream(agent, false, session.header.cwd)
-      .then((result) => {
-        if (!result.ok && result.reason !== 'time gate' && result.reason !== 'session gate') {
-          warn(`dream skipped: ${result.reason}`)
-        }
-      })
-      .catch((error) => warn(`dream failed: ${(error as Error).message}`))
+    // Automatic consolidation is gated on autoDream.enabled; the manual
+    // dream-trigger tool calls runDream directly and stays available either way.
+    if (configs.dream.enabled) {
+      void runDream(agent, false, session.header.cwd)
+        .then((result) => {
+          if (!result.ok && result.reason !== 'time gate' && result.reason !== 'session gate') {
+            warn(`dream skipped: ${result.reason}`)
+          }
+        })
+        .catch((error) => warn(`dream failed: ${(error as Error).message}`))
+    }
   })
 
   // ─── Agent disposal: release per-session bookkeeping ───

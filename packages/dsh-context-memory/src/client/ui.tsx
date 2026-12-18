@@ -13,7 +13,9 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import type {
@@ -64,18 +66,149 @@ function ensureStyles(): void {
   injected = true
   const el = document.createElement('style')
   el.textContent = `
-@keyframes dsh-fade-in{from{opacity:0}to{opacity:1}}
-@keyframes dsh-slide-up{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
-@keyframes dsh-spin{to{transform:rotate(360deg)}}
-.dsh-modal-overlay{animation:dsh-fade-in .15s ease}
-.dsh-modal-body{animation:dsh-slide-up .2s ease}
-.dsh-toast{animation:dsh-slide-up .2s ease}
-.dsh-spin{animation:dsh-spin .6s linear infinite}
+@keyframes cm-fade-in{from{opacity:0}to{opacity:1}}
+@keyframes cm-slide-up{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+@keyframes cm-spin{to{transform:rotate(360deg)}}
+/* Copied from the host's Modal.module.css (renamed cm-*): mask, card, header, body, footer. */
+.cm-modal-root{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;padding:24px}
+.cm-modal-mask{position:absolute;inset:0;backdrop-filter:var(--dsw-mask-blur)}
+/* Host values (ui-theme base.css): transition 0.2s, ease cubic-bezier(0.4,0,0.2,1). */
+.cm-modal-mask::after{content:'';position:absolute;inset:0;background:var(--dsw-alias-bg-mask-1);animation:cm-fade-in 0.2s cubic-bezier(0.4,0,0.2,1)}
+.cm-modal-dialog{box-sizing:border-box;position:relative;z-index:1;display:flex;flex-direction:column;gap:20px;width:min(380px,100%);padding:0 0 24px;overflow:hidden;border:0;border-radius:var(--dsw-radius-panel);background:var(--dsw-alias-bg-layer-2);box-shadow:var(--dsw-elevation-prominent);animation:cm-fade-in 0.2s cubic-bezier(0.4,0,0.2,1)}
+.cm-modal-dialog:focus{outline:none}
+.cm-modal-content{display:flex;flex-direction:column;width:100%}
+.cm-modal-header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:22px 24px 12px}
+.cm-modal-title{margin:0;font-size:16px;line-height:24px;font-weight:500;color:var(--dsw-alias-label-primary)}
+.cm-modal-close{flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:none;border-radius:var(--dsw-radius-sm);background:transparent;cursor:pointer;color:var(--dsw-alias-label-secondary)}
+@media (hover:hover){.cm-modal-close:hover{background:var(--dsw-alias-interactive-bg-hover)}}
+.cm-modal-body{display:flex;flex-direction:column;min-width:0;margin-top:20px;padding:0 24px;max-height:min(70vh,600px);overflow-y:auto}
+.cm-modal-header+.cm-modal-body{margin-top:8px}
+.cm-modal-footer{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:0 24px}
+.cm-toast{animation:cm-slide-up .2s ease}
+.cm-spin{animation:cm-spin .6s linear infinite}
+/* Copied from the host's Button.module.css (renamed cm-*). */
+.cm-button{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:4px;border:none;border-radius:var(--dsw-radius-md);cursor:pointer;font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary);background:transparent;padding:0 14px;font-family:inherit}
+.cm-button:disabled{cursor:not-allowed;opacity:0.4}
+.cm-md{height:36px}
+.cm-sm{height:28px;font-size:12px;line-height:18px;padding:0 10px;border-radius:var(--dsw-radius-sm)}
+.cm-primary{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-foreground)}
+@media (hover:hover){.cm-primary:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover)}}
+.cm-ghost:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.cm-ghost:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active)}
+.cm-outline{border:0.5px solid transparent;box-shadow:inset 0 0 0 var(--dsh-hairline-width) var(--dsw-alias-border-l3)}
+@media (hover:hover){.cm-outline:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}}
+.cm-danger{color:var(--dsw-alias-state-error-primary)}
+/* Copied from the host's Input.module.css language; the textarea keeps the
+ * same edge and focus treatment since the host ships no textarea atom. */
+.cm-input-wrap{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 8px;border:0.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1);width:100%;box-sizing:border-box}
+.cm-input-wrap:focus-within{border-color:var(--dsw-alias-state-business-primary)}
+.cm-input-wrap input{flex:1;min-width:0;border:none;outline:none;background:transparent;font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary)}
+.cm-input-wrap input::placeholder{color:var(--dsw-alias-label-tertiary)}
+.cm-textarea{display:block;width:100%;box-sizing:border-box;padding:8px 12px;border:0.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-size:14px;line-height:22px;font-family:inherit;outline:none;resize:vertical}
+.cm-textarea:focus{border-color:var(--dsw-alias-state-business-primary)}
+.cm-textarea::placeholder{color:var(--dsw-alias-label-tertiary)}
+@media (pointer:coarse){.cm-input-wrap input,.cm-textarea{font-size:16px}}
+@media (max-width:760px){.cm-rail{width:180px}.cm-rail .cm-rail-text{font-size:11px}}
   `
   document.head.appendChild(el)
 }
 
 // ─── Modal ─────────────────────────────────────────────────────
+// ─── Copied host modal machinery ──────────────────────────────
+// dsh-doc practices.md: copy ui-primitives' markup/CSS/behavior under the
+// plugin's own prefix instead of runtime-importing it. Modal.tsx +
+// useModalLayer.ts + keyboard-composition.ts + focus.ts, renamed cm-*.
+
+/** IME lifetime guard for the modal's keyboard ownership. */
+function observeComposition(document: Document): {
+  guards(event: KeyboardEvent): boolean
+  dispose(): void
+} {
+  let composing = false
+  let ended = false
+  const start = (): void => { composing = true }
+  const end = (): void => { composing = false; ended = true }
+  const release = (): void => { ended = false }
+  const blur = (): void => { composing = false; ended = false }
+  document.addEventListener('compositionstart', start, true)
+  document.addEventListener('compositionend', end, true)
+  document.addEventListener('keyup', release, true)
+  document.defaultView?.addEventListener('blur', blur)
+  return {
+    guards: (event) => {
+      const guarded = composing || ended || event.isComposing || event.keyCode === 229
+      ended = false
+      return guarded
+    },
+    dispose: () => {
+      document.removeEventListener('compositionstart', start, true)
+      document.removeEventListener('compositionend', end, true)
+      document.removeEventListener('keyup', release, true)
+      document.defaultView?.removeEventListener('blur', blur)
+    },
+  }
+}
+
+/** Focus without a ring until keyboard navigation or blur; the theme suppresses
+ * outlines while data-dsh-automatic-focus is present. */
+function focusWithoutRing(element: HTMLElement, options?: { preventScroll?: boolean }): void {
+  element.setAttribute('data-dsh-automatic-focus', '')
+  element.focus(options)
+  if (!element.matches(':focus')) element.removeAttribute('data-dsh-automatic-focus')
+}
+
+const cmFocusable = 'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex="0"]'
+
+/** Modal keyboard ownership and focus lifetime: only the top modal gets
+ * Escape and Tab; Tab cycles inside the dialog; opening focus and return
+ * focus omit outlines. */
+function useCmModalLayer(
+  dialog: { current: HTMLDivElement | null },
+  open: boolean,
+  onClose: () => void,
+): void {
+  const closeRef = { current: onClose }
+  closeRef.current = onClose
+  useLayoutEffect(() => {
+    const element = dialog.current
+    if (!open || element === null) return
+    const doc = element.ownerDocument
+    const composition = observeComposition(doc)
+    const previous = doc.activeElement
+    const initial = element.querySelector<HTMLElement>(cmFocusable) ?? element
+    if (!element.contains(doc.activeElement)) focusWithoutRing(initial)
+    const keydown = (event: KeyboardEvent): void => {
+      const composing = composition.guards(event)
+      if (event.defaultPrevented || composing || event.ctrlKey || event.altKey || event.metaKey) return
+      if (event.key === 'Escape' && !event.shiftKey) {
+        event.preventDefault()
+        if (!event.repeat) closeRef.current()
+      }
+      if (event.key !== 'Tab') return
+      const items = [...element.querySelectorAll<HTMLElement>(cmFocusable)]
+      const first = items[0] ?? element
+      const last = items[items.length - 1] ?? element
+      const atEdge = event.shiftKey ? doc.activeElement === first : doc.activeElement === last
+      if (doc.activeElement === element || !element.contains(doc.activeElement) || atEdge) {
+        event.preventDefault()
+        ;(event.shiftKey ? last : first).focus()
+      }
+    }
+    doc.addEventListener('keydown', keydown)
+    return () => {
+      composition.dispose()
+      doc.removeEventListener('keydown', keydown)
+      const target = previous instanceof HTMLElement && previous.isConnected ? previous : undefined
+      if (target !== undefined) focusWithoutRing(target)
+    }
+  }, [dialog, open])
+}
+
+// ─── Modal ────────────────────────────────────────────────────
+// Copy of the host's Modal: mask + centered card, Escape/mask-click close,
+// role="dialog" aria-modal, focus trap. `width` overrides the host's fixed
+// 380px because this plugin's forms are wider; everything else is the copy.
+
 export function Modal({
   title,
   onClose,
@@ -89,91 +222,40 @@ export function Modal({
   footer?: ReactNode
   width?: number
 }): ReactNode {
-  useEffect(() => {
-    ensureStyles()
-    const handler = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', handler)
-    return () => document.removeEventListener('keydown', handler)
-  }, [onClose])
-
+  const dialog = useRef<HTMLDivElement>(null)
+  useCmModalLayer(dialog, true, onClose)
+  useEffect(() => { ensureStyles() }, [])
   return (
-    <div
-      className="dsh-modal-overlay"
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 1000,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: T.mask,
-        backdropFilter: 'blur(3px)',
-        WebkitBackdropFilter: 'blur(3px)',
-      }}
-      onClick={onClose}
-    >
+    <div className="cm-modal-root">
+      <div className="cm-modal-mask" aria-hidden="true" onClick={onClose} />
       <div
-        className="dsh-modal-body"
-        style={{
-          background: T.surface,
-          borderRadius: 14,
-          boxShadow: 'var(--dsw-elevation-prominent)',
-          width: `min(92vw, ${width}px)`,
-          maxHeight: '85vh',
-          display: 'flex',
-          flexDirection: 'column',
-          overflow: 'hidden',
-        }}
-        onClick={(e) => e.stopPropagation()}
+        ref={dialog}
+        className="cm-modal-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        style={{ width: `min(92vw, ${width}px)` }}
       >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '16px 22px',
-            borderBottom: `1px solid ${T.border}`,
-          }}
-        >
-          <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>{title}</h3>
-          <button
-            type="button"
-            onClick={onClose}
-            style={{
-              background: 'none',
-              border: 'none',
-              cursor: 'pointer',
-              fontSize: 20,
-              color: T.muted,
-              padding: '0 4px',
-              lineHeight: 1,
-              borderRadius: 4,
-            }}
-            aria-label="Close"
-          >
-            ×
-          </button>
-        </div>
-        <div style={{ padding: 22, overflow: 'auto', flex: 1 }}>{children}</div>
-        {footer !== undefined && (
-          <div
-            style={{
-              padding: '14px 22px',
-              borderTop: `1px solid ${T.border}`,
-              display: 'flex',
-              justifyContent: 'flex-end',
-              gap: 10,
-              background: T.bg,
-            }}
-          >
-            {footer}
+        <div className="cm-modal-content">
+          <div className="cm-modal-header">
+            <h2 className="cm-modal-title">{title}</h2>
+            <button type="button" className="cm-modal-close" aria-label={tClose()} onClick={onClose}>
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                <path d="M1 1l12 12M13 1L1 13" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+            </button>
           </div>
-        )}
+          <div className="cm-modal-body">{children}</div>
+        </div>
+        {footer !== undefined && <div className="cm-modal-footer">{footer}</div>}
       </div>
     </div>
   )
+}
+
+/** Localized close label; the host owns this copy, the plugin localizes it. */
+function tClose(): string {
+  return typeof document !== 'undefined' && document.documentElement.lang.startsWith('zh') ? '关闭' : 'Close'
 }
 
 // ─── ConfirmDialog ─────────────────────────────────────────────
@@ -222,47 +304,31 @@ export function ConfirmDialog({
 }
 
 // ─── Button ────────────────────────────────────────────────────
+// ─── Button ────────────────────────────────────────────────────
+// Copy of the host's Button (Button.module.css renamed cm-*): the four
+// --dsw-alias-button-* fill families, md 36px / sm 28px, hover and press
+// states. The plugin's own variant names map onto the host families.
+
 export function Button({
   variant = 'secondary',
   size = 'md',
   children,
-  style,
+  className,
   ...rest
 }: {
   variant?: 'primary' | 'secondary' | 'danger' | 'ghost'
   size?: 'sm' | 'md'
-  children: ReactNode
-  style?: CSSProperties
+  children?: ReactNode
+  className?: string
 } & ButtonHTMLAttributes<HTMLButtonElement>): ReactNode {
-  const base: CSSProperties = {
-    cursor: 'pointer',
-    borderRadius: 7,
-    fontWeight: 500,
-    transition: 'all 0.15s ease',
-    border: 'none',
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 4,
-    fontSize: size === 'sm' ? 12 : 13,
-    padding: size === 'sm' ? '5px 12px' : '8px 18px',
-    fontFamily: 'inherit',
-  }
-  const variants: Record<string, CSSProperties> = {
-    primary: { background: T.accent, color: T.inverted },
-    secondary: {
-      background: T.bg,
-      color: T.text,
-      border: `1px solid ${T.border}`,
-    },
-    danger: {
-      background: 'transparent',
-      color: T.error,
-      border: `1px solid ${T.error}`,
-    },
-    ghost: { background: 'transparent', color: T.muted, border: 'none' },
-  }
+  const hostVariant = variant === 'primary' ? 'primary' : variant === 'ghost' ? 'ghost' : 'outline'
+  const danger = variant === 'danger'
   return (
-    <button type="button" style={{ ...base, ...variants[variant], ...style }} {...rest}>
+    <button
+      type="button"
+      className={`cm-button cm-${hostVariant} cm-${size} ${danger ? 'cm-danger' : ''} ${className ?? ''}`.trim()}
+      {...rest}
+    >
       {children}
     </button>
   )
@@ -385,28 +451,32 @@ export function Badge({
 }
 
 // ─── Input ─────────────────────────────────────────────────────
+// Copy of the host's Input (Input.module.css renamed cm-*): 32px wrap with
+// border-l4 edge and focus-within business-primary. `style` callers
+// (validation border) are forwarded onto the native input.
+
 export function Input({
   style,
+  className,
   ...rest
-}: { style?: CSSProperties } & InputHTMLAttributes<HTMLInputElement>): ReactNode {
+}: { style?: CSSProperties; className?: string } & InputHTMLAttributes<HTMLInputElement>): ReactNode {
   return (
-    <input
-      {...rest}
-      style={{
-        fontSize: 13,
-        padding: '8px 12px',
-        borderRadius: 7,
-        border: `1px solid ${T.border}`,
-        background: T.surface,
-        color: T.text,
-        width: '100%',
-        boxSizing: 'border-box',
-        fontFamily: 'inherit',
-        outline: 'none',
-        transition: 'border-color 0.15s',
-        ...style,
-      }}
-    />
+    <span className={`cm-input-wrap ${className ?? ''}`.trim()}>
+      <input
+        {...rest}
+        style={{
+          flex: 1,
+          minWidth: 0,
+          border: 'none',
+          outline: 'none',
+          background: 'transparent',
+          fontSize: 14,
+          lineHeight: '22px',
+          color: 'var(--dsw-alias-label-primary)',
+          ...style,
+        }}
+      />
+    </span>
   )
 }
 
@@ -441,6 +511,9 @@ export function Select({
 }
 
 // ─── Textarea ──────────────────────────────────────────────────
+// The host ships no textarea; kept self-written but speaking Input's language
+// (same border-l4 edge, focus ring, 14px type, layer-1 surface).
+
 export function Textarea({
   style,
   ...rest
@@ -448,19 +521,13 @@ export function Textarea({
   return (
     <textarea
       {...rest}
+      className="cm-textarea"
       style={{
-        fontSize: 13,
-        padding: '8px 12px',
-        borderRadius: 7,
-        border: `1px solid ${T.border}`,
-        background: T.surface,
-        color: T.text,
+        display: 'block',
         width: '100%',
         boxSizing: 'border-box',
-        fontFamily: 'inherit',
-        outline: 'none',
         resize: 'vertical',
-        lineHeight: 1.5,
+        fontFamily: 'inherit',
         ...style,
       }}
     />
@@ -479,6 +546,7 @@ const ToastContext = createContext<(type: ToastItem['type'], message: string) =>
 )
 
 export function ToastProvider({ children }: { children: ReactNode }): ReactNode {
+  useEffect(() => { ensureStyles() }, [])
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const show = useCallback((type: ToastItem['type'], message: string) => {
     const id = Date.now() + Math.random()
@@ -503,7 +571,7 @@ export function ToastProvider({ children }: { children: ReactNode }): ReactNode 
           {toasts.map((t) => (
             <div
               key={t.id}
-              className="dsh-toast"
+              className="cm-toast"
               style={{
                 padding: '12px 18px',
                 borderRadius: 8,
@@ -538,7 +606,7 @@ export function Spinner({ size = 16 }: { size?: number }): ReactNode {
   ensureStyles()
   return (
     <span
-      className="dsh-spin"
+      className="cm-spin"
       style={{
         display: 'inline-block',
         width: size,

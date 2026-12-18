@@ -19,6 +19,8 @@ import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 
 /** A skill as stored on disk and registered with dsh. */
 export interface SkillRecord {
+  /** Category the skill is filed under (`<root>/<category>/<name>`). */
+  category: string
   name: string
   description: string
   whenToUse?: string
@@ -28,9 +30,21 @@ export interface SkillRecord {
 /** The skill name grammar dsh enforces (`isSkillName`). */
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
+/** Category grammar, same shape as the name grammar (DevEco parity:
+ * `validateCategoryName`). */
+const CATEGORY_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+
 export function isSkillName(name: string): boolean {
   return SKILL_NAME.test(name)
 }
+
+export function isCategoryName(name: string): boolean {
+  return CATEGORY_NAME.test(name)
+}
+
+/** Category flat skills written before the category layer existed are read
+ * under. New writes always pass an explicit category. */
+export const DEFAULT_CATEGORY = 'general'
 
 /** Where generated skills live: the global root dsh's filesystem provider
  * scans (`<dshHome>/skills`, source `user-dsh`). Procedural memory is
@@ -50,6 +64,7 @@ function yamlScalar(value: string): string {
 export function renderSkillFile(skill: SkillRecord): string {
   const lines = [
     '---',
+    `category: ${yamlScalar(skill.category)}`,
     `name: ${yamlScalar(skill.name)}`,
     `description: ${yamlScalar(skill.description)}`,
     ...(skill.whenToUse === undefined ? [] : [`whenToUse: ${yamlScalar(skill.whenToUse)}`]),
@@ -71,11 +86,14 @@ export function parseSkillFile(text: string): SkillRecord | undefined {
     const raw = line[1].trim()
     try { return raw.startsWith('"') ? JSON.parse(raw) as string : raw } catch { return raw }
   }
+  const category = field('category') ?? DEFAULT_CATEGORY
   const name = field('name')
   const description = field('description')
   if (name === undefined || description === undefined || !isSkillName(name)) return undefined
+  if (!isCategoryName(category)) return undefined
   const whenToUse = field('whenToUse')
   return {
+    category,
     name,
     description,
     ...(whenToUse === undefined ? {} : { whenToUse }),
@@ -91,42 +109,63 @@ export class SkillStore {
     this.root = skillsRoot(cwd)
   }
 
-  /** Every stored skill, sorted by name. Malformed files are skipped. */
-  list(): SkillRecord[] {
+  /** Every stored skill, sorted by category then name. Malformed files are
+   * skipped. A top-level `<name>/SKILL.md` (written before the category layer
+   * existed) reads back under {@link DEFAULT_CATEGORY}. */
+  list(category?: string): SkillRecord[] {
     let entries: string[]
     try { entries = readdirSync(this.root) } catch { return [] }
     const skills: SkillRecord[] = []
     for (const entry of entries) {
+      if (category !== undefined && entry !== category) continue
+      if (!isCategoryName(entry)) continue
       const file = join(this.root, entry, 'SKILL.md')
+      // Legacy flat layout: a top-level directory holding SKILL.md directly.
       try {
-        if (!statSync(file).isFile()) continue
-        const parsed = parseSkillFile(readFileSync(file, 'utf8'))
-        if (parsed !== undefined) skills.push(parsed)
-      } catch { /* skip unreadable */ }
+        if (statSync(file).isFile()) {
+          const parsed = parseSkillFile(readFileSync(file, 'utf8'))
+          if (parsed !== undefined) skills.push({ ...parsed, category: parsed.category })
+          continue
+        }
+      } catch { /* fall through to the category layout */ }
+      let skillEntries: string[]
+      try { skillEntries = readdirSync(join(this.root, entry)) } catch { continue }
+      for (const skillName of skillEntries) {
+        const parsed = this.readFrom(entry, skillName)
+        // The directory is the category's ground truth: a file written
+        // before the category layer (no `category:` frontmatter) still
+        // belongs to the category it is filed under.
+        if (parsed !== undefined) skills.push({ ...parsed, category: entry })
+      }
     }
-    return skills.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    return skills.sort((a, b) => (a.category === b.category ? (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) : (a.category < b.category ? -1 : 1)))
   }
 
-  read(name: string): SkillRecord | undefined {
-    if (!isSkillName(name)) return undefined
+  read(category: string, name: string): SkillRecord | undefined {
+    if (!isCategoryName(category) || !isSkillName(name)) return undefined
+    return this.readFrom(category, name)
+  }
+
+  private readFrom(category: string, name: string): SkillRecord | undefined {
     try {
-      return parseSkillFile(readFileSync(join(this.root, name, 'SKILL.md'), 'utf8'))
+      return parseSkillFile(readFileSync(join(this.root, category, name, 'SKILL.md'), 'utf8'))
     } catch { return undefined }
   }
 
   /** Write (create or replace) a skill. Returns the stored record. */
   write(skill: SkillRecord): SkillRecord {
+    if (!isCategoryName(skill.category)) throw new Error(`invalid skill category "${skill.category}"`)
     if (!isSkillName(skill.name)) throw new Error(`invalid skill name "${skill.name}"`)
     if (skill.description.trim().length === 0) throw new Error('skill description must not be empty')
-    const dir = join(this.root, skill.name)
+    const dir = join(this.root, skill.category, skill.name)
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'SKILL.md'), renderSkillFile(skill), 'utf8')
     return skill
   }
 
-  delete(name: string): boolean {
-    if (!isSkillName(name)) return false
-    const dir = join(this.root, name)
+  delete(category: string, name: string): boolean {
+    if (!isCategoryName(category) || !isSkillName(name)) return false
+    const dir = join(this.root, category, name)
     if (!existsSync(dir)) return false
     rmSync(dir, { recursive: true, force: true })
     return true
@@ -138,10 +177,10 @@ export class SkillStore {
    * written here — scripts, templates, fixtures — are reachable when the skill
    * runs. `filePath` is relative to the skill directory and must stay inside it.
    */
-  writeFile(name: string, filePath: string, content: string): void {
-    if (!isSkillName(name)) throw new Error(`invalid skill name "${name}"`)
-    const dir = resolve(this.root, name)
-    if (!existsSync(dir)) throw new Error(`skill "${name}" does not exist`)
+  writeFile(category: string, name: string, filePath: string, content: string): void {
+    if (!isCategoryName(category) || !isSkillName(name)) throw new Error(`invalid skill "${category}/${name}"`)
+    const dir = resolve(this.root, category, name)
+    if (!existsSync(dir)) throw new Error(`skill "${category}/${name}" does not exist`)
     const target = resolve(dir, filePath)
     // Refuse traversal: the resolved path must remain under the skill directory.
     if (target !== dir && !target.startsWith(dir + sep)) throw new Error(`invalid file path "${filePath}"`)
@@ -150,9 +189,9 @@ export class SkillStore {
   }
 
   /** Remove a supporting file from a skill directory. */
-  removeFile(name: string, filePath: string): boolean {
-    if (!isSkillName(name)) return false
-    const dir = resolve(this.root, name)
+  removeFile(category: string, name: string, filePath: string): boolean {
+    if (!isCategoryName(category) || !isSkillName(name)) return false
+    const dir = resolve(this.root, category, name)
     const target = resolve(dir, filePath)
     if (target !== dir && !target.startsWith(dir + sep)) return false
     if (!existsSync(target)) return false
@@ -161,9 +200,9 @@ export class SkillStore {
   }
 
   /** Read a supporting file from a skill directory, or undefined. */
-  readFile(name: string, filePath: string): string | undefined {
-    if (!isSkillName(name)) return undefined
-    const dir = resolve(this.root, name)
+  readFile(category: string, name: string, filePath: string): string | undefined {
+    if (!isCategoryName(category) || !isSkillName(name)) return undefined
+    const dir = resolve(this.root, category, name)
     const target = resolve(dir, filePath)
     if (target !== dir && !target.startsWith(dir + sep)) return undefined
     try { return readFileSync(target, 'utf8') } catch { return undefined }

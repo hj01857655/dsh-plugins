@@ -21,6 +21,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 
 import { SKILL_REVIEW_PROMPT, SkillStore, type SkillRecord } from './skills.js'
 import { removeChildSessionDir } from './fork-extraction.js'
+import type { TurnTextRow } from './turn-projection.js'
 
 interface SkillReviewOptions {
   session: Session
@@ -30,6 +31,11 @@ interface SkillReviewOptions {
   signal?: AbortSignal
   agentOptions?: { provider?: string; model?: string }
   onDiagnostic?: (note: string) => void
+  /** The conversation to review, inlined into the fork's first message.
+   * Present for the manual panel trigger: the child is unseeded, so without
+   * this it would review nothing. Absent on the auto path, where the child
+   * inherits the parent's log and reads the current turn from it. */
+  conversation?: string
 }
 
 interface SkillReviewResult {
@@ -80,8 +86,21 @@ export async function runSkillReview(options: SkillReviewOptions, ctx: Context):
           isConcurrencySafe: () => true,
           async execute() {
             toolsCalled.push('skill_list')
-            const rows = skills.list().map((skill) => `- ${skill.name}: ${skill.description}`)
-            return { text: rows.length === 0 ? 'No skills yet.' : rows.join('\n') }
+            const rows = skills.list()
+            if (rows.length === 0) return { text: 'No skills yet.' }
+            const byCategory = new Map<string, typeof rows>()
+            for (const skill of rows) {
+              const bucket = byCategory.get(skill.category) ?? []
+              bucket.push(skill)
+              byCategory.set(skill.category, bucket)
+            }
+            const lines = ['## Skills', '']
+            for (const [category, bucket] of byCategory) {
+              lines.push(`### ${category} (${bucket.length})`, '')
+              for (const skill of bucket) lines.push(`- ${skill.name}: ${skill.description}`)
+              lines.push('')
+            }
+            return { text: lines.join('\n') }
           },
         }))
 
@@ -89,6 +108,7 @@ export async function runSkillReview(options: SkillReviewOptions, ctx: Context):
           name: 'skill_write',
           description: 'Create or update a skill. Call once per reusable approach.',
           parameters: {
+            category: { type: 'string', description: 'Skill category (kebab-case, e.g. "debugging").', required: true },
             name: { type: 'string', description: 'Kebab-case skill name.', required: true },
             description: { type: 'string', description: 'One-line summary of when to use it.', required: true },
             whenToUse: { type: 'string', description: 'Optional trigger conditions.' },
@@ -96,10 +116,11 @@ export async function runSkillReview(options: SkillReviewOptions, ctx: Context):
           },
           output: textOutput,
           isConcurrencySafe: () => true,
-          async execute(args: { name: string; description: string; whenToUse?: string; content: string }) {
-            toolsCalled.push(`skill_write:${args.name}`)
+          async execute(args: { category: string; name: string; description: string; whenToUse?: string; content: string }) {
+            toolsCalled.push(`skill_write:${args.category}/${args.name}`)
             try {
               const record: SkillRecord = {
+                category: args.category,
                 name: args.name,
                 description: args.description,
                 ...(args.whenToUse === undefined ? {} : { whenToUse: args.whenToUse }),
@@ -107,7 +128,7 @@ export async function runSkillReview(options: SkillReviewOptions, ctx: Context):
               }
               skills.write(record)
               written += 1
-              return { text: `Saved skill ${args.name}` }
+              return { text: `Saved skill ${args.category}/${args.name}` }
             } catch (error) {
               return { text: `Failed: ${(error as Error).message}` }
             }
@@ -131,8 +152,12 @@ export async function runSkillReview(options: SkillReviewOptions, ctx: Context):
       },
     })
 
+    // The child is unseeded (see fork-extraction.ts): the review prompt must
+    // carry the conversation itself, or the child reviews nothing and answers
+    // 'nothing-to-save' no matter how hard the turn was.
+    const conversation = options.conversation === undefined ? '' : `\n\n## Conversation Excerpt\n\n${options.conversation}`
     const message = createUserMessage({
-      content: [{ type: 'text', text: `${prompt}\n\nBefore writing, call skill_list once. After you have written or updated a skill, call skill_done. Nothing worth saving → skill_done with reason 'nothing-to-save'.` }],
+      content: [{ type: 'text', text: `${prompt}${conversation}\n\nBefore writing, call skill_list once. After you have written or updated a skill, call skill_done. Nothing worth saving → skill_done with reason 'nothing-to-save'.` }],
       source: { kind: 'dsh-context-memory', form: 'recall' },
     })
     handle.agent.send(message, 'next-turn', true)
@@ -195,6 +220,9 @@ review_done. If nothing stands out, call review_done with reason 'nothing-to-sav
 interface CombinedReviewOptions {
   session: Session
   prompt: string
+  /** The conversation to review, inlined into the fork's first message (the
+   * child is unseeded; see SkillReviewOptions.conversation). */
+  conversation: string
   /** Writes memories; the same service the main path uses. */
   remember: (input: { name: string; description: string; type: 'user' | 'feedback' | 'project' | 'reference'; content: string; cwd?: string }) => void
   /** Reads existing memories for the dedup check. */
@@ -286,8 +314,21 @@ export async function runCombinedReview(options: CombinedReviewOptions, ctx: Con
           isConcurrencySafe: () => true,
           async execute() {
             toolsCalled.push('skill_list')
-            const rows = skills.list().map((skill) => `- ${skill.name}: ${skill.description}`)
-            return { text: rows.length === 0 ? 'No skills yet.' : rows.join('\n') }
+            const rows = skills.list()
+            if (rows.length === 0) return { text: 'No skills yet.' }
+            const byCategory = new Map<string, typeof rows>()
+            for (const skill of rows) {
+              const bucket = byCategory.get(skill.category) ?? []
+              bucket.push(skill)
+              byCategory.set(skill.category, bucket)
+            }
+            const lines = ['## Skills', '']
+            for (const [category, bucket] of byCategory) {
+              lines.push(`### ${category} (${bucket.length})`, '')
+              for (const skill of bucket) lines.push(`- ${skill.name}: ${skill.description}`)
+              lines.push('')
+            }
+            return { text: lines.join('\n') }
           },
         }))
 
@@ -295,6 +336,7 @@ export async function runCombinedReview(options: CombinedReviewOptions, ctx: Con
           name: 'skill_write',
           description: 'Create or update a reusable approach as a skill.',
           parameters: {
+            category: { type: 'string', description: 'Skill category (kebab-case, e.g. "debugging").', required: true },
             name: { type: 'string', description: 'Kebab-case skill name.', required: true },
             description: { type: 'string', description: 'One-line summary of when to use it.', required: true },
             whenToUse: { type: 'string', description: 'Optional trigger conditions.' },
@@ -302,12 +344,12 @@ export async function runCombinedReview(options: CombinedReviewOptions, ctx: Con
           },
           output: textOutput,
           isConcurrencySafe: () => true,
-          async execute(args: { name: string; description: string; whenToUse?: string; content: string }) {
-            toolsCalled.push(`skill_write:${args.name}`)
+          async execute(args: { category: string; name: string; description: string; whenToUse?: string; content: string }) {
+            toolsCalled.push(`skill_write:${args.category}/${args.name}`)
             try {
-              skills.write({ name: args.name, description: args.description, ...(args.whenToUse === undefined ? {} : { whenToUse: args.whenToUse }), content: args.content })
+              skills.write({ category: args.category, name: args.name, description: args.description, ...(args.whenToUse === undefined ? {} : { whenToUse: args.whenToUse }), content: args.content })
               skillsWritten += 1
-              return { text: `saved skill ${args.name}` }
+              return { text: `saved skill ${args.category}/${args.name}` }
             } catch (error) {
               return { text: `rejected: ${(error as Error).message}` }
             }
@@ -331,8 +373,9 @@ export async function runCombinedReview(options: CombinedReviewOptions, ctx: Con
       },
     })
 
+    const conversation = `\n\n## Conversation Excerpt\n\n${options.conversation}`
     const message = createUserMessage({
-      content: [{ type: 'text', text: `${prompt}\n\nCall memory_read and skill_list once before writing. When done, call review_done.` }],
+      content: [{ type: 'text', text: `${prompt}${conversation}\n\nCall memory_read and skill_list once before writing. When done, call review_done.` }],
       source: { kind: 'dsh-context-memory', form: 'recall' },
     })
     handle.agent.send(message, 'next-turn', true)

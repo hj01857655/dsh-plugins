@@ -12,6 +12,7 @@ import { parseArgs } from 'node:util'
 import { MemoryRetrieval } from './retrieval.js'
 import { globalStoreDir } from './scope.js'
 import { MemoryStorage } from './storage.js'
+import { loadMemoryConfigFile, memoryConfigPath } from './prefs.js'
 import { DEFAULT_MEMORY_RECALL_CONFIG, DEFAULT_SEMANTIC_SELECTION_CONFIG, type MemoryType } from './types.js'
 
 function isType(value: string | undefined): value is MemoryType {
@@ -107,6 +108,34 @@ export function run(argv: string[]): number {
       return deleted ? 0 : 1
     }
 
+    case 'config': {
+      // The plugin's own switch set: each one's effective value (config file
+      // wins, otherwise the plugin default), the dotted key, and the source.
+      const raw = loadMemoryConfigFile()
+      const read = (path: string): boolean | undefined => {
+        let node: unknown = raw
+        for (const part of path.split('.')) {
+          if (typeof node !== 'object' || node === null) return undefined
+          node = (node as Record<string, unknown>)[part]
+        }
+        return typeof node === 'boolean' ? node : undefined
+      }
+      const switches: Array<[string, string, boolean]> = [
+        ['memory.enabled', 'Memory system (master switch)', true],
+        ['memoryRecall.enabled', 'Recall injection', true],
+        ['extraction.enabled', 'Auto extraction', true],
+        ['autoDream.enabled', 'Auto dream', true],
+        ['skills.enabled', 'Skill extraction (procedural memory)', false],
+      ]
+      for (const [key, label, fallback] of switches) {
+        const value = read(key) ?? fallback
+        const source = read(key) === undefined ? 'default' : 'config'
+        console.log(`${value ? 'on ' : 'off'}  ${label.padEnd(38)} (${key}, ${source})`)
+      }
+      console.log(`\nconfig file: ${memoryConfigPath()}`)
+      return 0
+    }
+
     case 'stats': {
       const memories = all()
       const byType: Record<string, number> = {}
@@ -149,6 +178,7 @@ export function run(argv: string[]): number {
       console.log('  recall "<query>"              rank memories by relevance')
       console.log('  forget <name>                 delete a memory')
       console.log('  stats                         totals, types, store paths, pending expiry')
+      console.log('  config                        the 7 memory switches (DevEco Memory settings panel)')
       console.log('  approve | reject              confirm or cancel pending TTL expiry')
       console.log(`\nmemory store: ${storage.getMemoryPath()}`)
       return 0

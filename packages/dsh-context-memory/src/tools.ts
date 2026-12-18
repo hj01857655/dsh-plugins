@@ -35,6 +35,10 @@ function isType(value: unknown): value is MemoryType {
 
 export interface MemoryToolOptions {
   service: MemoryService
+  /** DevEco SkillConfig.enabled: the skill system is opt-in; tools stay
+   * registered but answer with an enable hint until configured on. A getter
+   * rather than a boolean so a config hot-reload is honored at execute time. */
+  isSkillsEnabled: () => boolean
 }
 
 export function registerMemoryTools(ctx: Context, options: MemoryToolOptions): void {
@@ -182,6 +186,9 @@ export function registerMemoryTools(ctx: Context, options: MemoryToolOptions): v
       parameters: {},
       output: textOutput,
       async execute() {
+        if (!options.isSkillsEnabled()) {
+          return { text: 'Skills feature is disabled. Enable it via config: skills.enabled = true' }
+        }
         const result = await service.reviewSkillsNow()
         return {
           text: result.ok
@@ -196,7 +203,8 @@ export function registerMemoryTools(ctx: Context, options: MemoryToolOptions): v
       description: 'Manage procedural memory: reusable approaches saved as skills. Actions: create, patch, edit, delete, write_file, remove_file. Create after a complex task (5+ calls), a hard-won fix, or a non-trivial workflow worth repeating. Patch a skill (old_string→new_string) when it is stale or wrong. write_file adds a supporting file (script, template) the skill can use at runtime. Use skill-list to enumerate and skill-view to read one.',
       parameters: {
         action: { type: 'string', enum: ['create', 'patch', 'edit', 'delete', 'write_file', 'remove_file'], required: true, description: 'Operation to perform.' },
-        name: { type: 'string', description: 'Kebab-case skill name (required for all actions).' },
+        category: { type: 'string', required: true, description: 'Skill category (kebab-case, e.g. "debugging"). Required for all actions.' },
+        name: { type: 'string', description: 'Kebab-case skill name. Required for all actions.' },
         description: { type: 'string', description: 'One-line summary of when to use it (required for create/edit).' },
         whenToUse: { type: 'string', description: 'Optional trigger conditions.' },
         content: { type: 'string', description: 'Markdown body (required for create/edit) or file content (write_file).' },
@@ -205,40 +213,45 @@ export function registerMemoryTools(ctx: Context, options: MemoryToolOptions): v
         file_path: { type: 'string', description: 'Supporting file path relative to the skill directory (write_file/remove_file).' },
       },
       output: textOutput,
-      async execute(args: { action: string; name?: string; description?: string; whenToUse?: string; content?: string; old_string?: string; new_string?: string; file_path?: string }) {
+      async execute(args: { action: string; category?: string; name?: string; description?: string; whenToUse?: string; content?: string; old_string?: string; new_string?: string; file_path?: string }) {
+        if (!options.isSkillsEnabled()) {
+          return { text: 'Error: skill-manage is disabled. Enable the skill system via config: skills.enabled = true' }
+        }
         try {
-          if (args.name === undefined) return { text: 'Error: name is required.' }
+          if (args.category === undefined || args.name === undefined) {
+            return { text: 'Error: category and name are required.' }
+          }
           if (args.action === 'delete') {
-            return { text: service.deleteSkill(args.name) ? `Deleted skill ${args.name}.` : `No skill named ${args.name}.` }
+            return { text: service.deleteSkill(args.category, args.name) ? `Deleted skill ${args.category}/${args.name}.` : `No skill named ${args.category}/${args.name}.` }
           }
           if (args.action === 'write_file') {
             if (args.file_path === undefined || args.content === undefined) return { text: 'Error: file_path and content are required for write_file.' }
-            service.writeSkillFile(args.name, args.file_path, args.content)
-            return { text: `Wrote ${args.file_path} into skill ${args.name}.` }
+            service.writeSkillFile(args.category, args.name, args.file_path, args.content)
+            return { text: `Wrote ${args.file_path} into skill ${args.category}/${args.name}.` }
           }
           if (args.action === 'remove_file') {
             if (args.file_path === undefined) return { text: 'Error: file_path is required for remove_file.' }
-            return { text: service.removeSkillFile(args.name, args.file_path) ? `Removed ${args.file_path} from skill ${args.name}.` : `No such file ${args.file_path} in skill ${args.name}.` }
+            return { text: service.removeSkillFile(args.category, args.name, args.file_path) ? `Removed ${args.file_path} from skill ${args.category}/${args.name}.` : `No such file ${args.file_path} in skill ${args.category}/${args.name}.` }
           }
           if (args.action === 'patch') {
             if (args.old_string === undefined || args.new_string === undefined) {
               return { text: 'Error: old_string and new_string are required for patch.' }
             }
-            const skill = service.readSkill(args.name)
-            if (skill === undefined) return { text: `No skill named ${args.name}.` }
+            const skill = service.readSkill(args.category, args.name)
+            if (skill === undefined) return { text: `No skill named ${args.category}/${args.name}.` }
             if (!skill.content.includes(args.old_string)) {
-              return { text: `Error: old_string not found in skill ${args.name}.` }
+              return { text: `Error: old_string not found in skill ${args.category}/${args.name}.` }
             }
             const updated = skill.content.replace(args.old_string, args.new_string)
-            service.writeSkill({ name: skill.name, description: skill.description, ...(skill.whenToUse === undefined ? {} : { whenToUse: skill.whenToUse }), content: updated })
-            return { text: `Patched skill ${args.name}.` }
+            service.writeSkill({ category: skill.category, name: skill.name, description: skill.description, ...(skill.whenToUse === undefined ? {} : { whenToUse: skill.whenToUse }), content: updated })
+            return { text: `Patched skill ${args.category}/${args.name}.` }
           }
           if (args.action === 'create' || args.action === 'edit') {
             if (args.description === undefined || args.content === undefined) {
               return { text: 'Error: description and content are required for create/edit.' }
             }
-            service.writeSkill({ name: args.name, description: args.description, ...(args.whenToUse === undefined ? {} : { whenToUse: args.whenToUse }), content: args.content })
-            return { text: `Saved skill ${args.name}.` }
+            service.writeSkill({ category: args.category, name: args.name, description: args.description, ...(args.whenToUse === undefined ? {} : { whenToUse: args.whenToUse }), content: args.content })
+            return { text: `Saved skill ${args.category}/${args.name}.` }
           }
           return { text: `Unknown action ${args.action}.` }
         } catch (error) {
@@ -250,13 +263,15 @@ export function registerMemoryTools(ctx: Context, options: MemoryToolOptions): v
     toolCtx.tools.register(defineTool({
       name: 'skill-list',
       description: 'List stored skills (name and description only). Use skill-view to read one in full.',
-      parameters: {},
+      parameters: {
+        category: { type: 'string', description: 'Filter by skill category (kebab-case). Omit to list all skills.' },
+      },
       output: textOutput,
-      async execute() {
-        const skills = service.listSkills()
+      async execute(args: { category?: string }) {
+        const skills = service.listSkills(args.category)
         if (skills.length === 0) return { text: 'No skills found. Create one with skill-manage (create action).' }
         const lines = [`## Skills (${skills.length} total)`, '']
-        for (const skill of skills) lines.push(`- ${skill.name}: ${skill.description}`)
+        for (const skill of skills) lines.push(`- [${skill.category}] ${skill.name}: ${skill.description}`)
         lines.push('', '---', '', 'Use `skill-view` to see full content.')
         return { text: lines.join('\n') }
       },
@@ -266,19 +281,20 @@ export function registerMemoryTools(ctx: Context, options: MemoryToolOptions): v
       name: 'skill-view',
       description: 'Read one skill in full, optionally a supporting file inside its directory.',
       parameters: {
-        name: { type: 'string', description: 'Skill name.', required: true },
+        category: { type: 'string', required: true, description: 'Skill category (kebab-case).' },
+        name: { type: 'string', required: true, description: 'Skill name.' },
         file_path: { type: 'string', description: 'Optional supporting file path relative to the skill directory (e.g. "scripts/run.sh").' },
       },
       output: textOutput,
-      async execute(args: { name: string; file_path?: string }) {
-        const skill = service.readSkill(args.name)
-        if (skill === undefined) return { text: `Skill not found: ${args.name}\n\nUse \`skill-list\` to see available skills.` }
+      async execute(args: { category: string; name: string; file_path?: string }) {
+        const skill = service.readSkill(args.category, args.name)
+        if (skill === undefined) return { text: `Skill not found: ${args.category}/${args.name}\n\nUse \`skill-list\` to see available skills.` }
         if (args.file_path !== undefined) {
-          const file = service.readSkillFile(args.name, args.file_path)
-          if (file === undefined) return { text: `File not found: ${args.file_path} in skill ${args.name}.` }
+          const file = service.readSkillFile(args.category, args.name, args.file_path)
+          if (file === undefined) return { text: `File not found: ${args.file_path} in skill ${args.category}/${args.name}.` }
           return { text: file }
         }
-        const header = [`# ${skill.name}`, '', skill.description, ...(skill.whenToUse === undefined ? [] : ['', `When to use: ${skill.whenToUse}`])]
+        const header = [`# ${skill.category}/${skill.name}`, '', skill.description, ...(skill.whenToUse === undefined ? [] : ['', `When to use: ${skill.whenToUse}`])]
         return { text: [...header, '', skill.content].join('\n') }
       },
     }))

@@ -77,13 +77,19 @@ DevEco's plugin config:
 | `expiry` | `ttlByType` (`user`/`feedback`/`project`/`reference`, days), `pinProtected`, `twoStep` |
 | `extraction` | `minMessages`, turn throttle, `extractionTimeoutMs` |
 | `autoDream` | `minHours`, `minSessions`, `lockStaleMs` |
-| `memoryRecall` | `maxRecall`, `maxInjectChars`, `minRelevanceScore`, `recallStrategy`, `visibleRecall`, `visibleWrite` |
+| `memoryRecall` | `maxRecall`, `maxInjectChars`, `maxInjectItemChars`, `minRelevanceScore`, `recallStrategy` |
 | `semanticSelection` | `enabled`, `model`, `timeoutMs`, `fallbackToKeyword` |
 
-There is no settings UI: the panel is a read-only console plus its consolidate
-action, matching DevEco, which exposes no memory settings interface either.
-Extraction and consolidation run automatically; `dream-trigger` / `/dream` is
-the manual entry for consolidation.
+The settings modal writes the six process switches (`memory.enabled`,
+`memoryRecall.enabled`, `extraction.enabled`, `autoDream.enabled`,
+`skills.enabled`, `skills.autoTrigger`) straight into `memory-config.json`;
+every toggle takes effect on the next request, no restart. Extraction and
+consolidation run automatically; `dream-trigger` / `/dream` is the manual
+entry for consolidation. Skill distillation has three entries, all running
+the same review: the `skill-review-trigger` tool (the model calls it on
+"提取技能" / "save this as a skill" style requests), the `/auto-skill` slash
+command (DevEco parity — the human-facing manual entry), and the skills feed's
+distill button in the panel.
 
 ## CLI
 
@@ -99,9 +105,18 @@ dsh-context-memory reject        # keep them
 
 ## Panel
 
-A `Context memory` page: memories grouped by type, a pending-expiry card with
-approve/reject, the consolidate action, and the storage locations. Every writer
-surfaces the host's own error message, so a refusal is never a dead click.
+A `Context memory` console: a left rail (all / pending-expiry populations, a
+clickable type distribution that filters the feed, and a store switcher for
+hosts whose sessions carry no cwd) beside a main area whose top bar switches
+between the two memory banks — declarative memories and procedural skills.
+The memories side has search (BM25 hits with per-hit highlighting and
+edit/delete actions), the feed grouped by type, and the pending-expiry card
+with approve/reject. The skills side groups stored skills by category
+(`<root>/<category>/<name>/SKILL.md`, DevEco's layout) with view/delete per
+skill and the distill button; the viewer modal reads one skill in full.
+⚙️ opens the settings modal for the six process switches.
+Every writer surfaces the host's own error message, so a refusal is never a
+dead click.
 
 ## Develop
 

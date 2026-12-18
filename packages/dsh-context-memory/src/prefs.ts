@@ -8,7 +8,7 @@
  * @module context-memory/prefs
  */
 
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { configDir } from './scope.js'
@@ -26,6 +26,23 @@ export function loadMemoryConfigFile(): Record<string, unknown> {
   } catch {
     return {}
   }
+}
+
+/** Write one dotted-key boolean into memory-config.json, creating the file
+ * when absent. The whole file is re-serialized (the file is plugin-owned, so
+ * reformatting is acceptable); the plugin hot-reloads on mtime change, so the
+ * next request picks the new value up without a restart. */
+export function writeMemoryConfigSwitch(key: string, value: boolean): void {
+  const raw = loadMemoryConfigFile()
+  let node: Record<string, unknown> = raw
+  const parts = key.split('.')
+  for (const part of parts.slice(0, -1)) {
+    const next = node[part]
+    if (typeof next !== 'object' || next === null) node[part] = {}
+    node = node[part] as Record<string, unknown>
+  }
+  node[parts[parts.length - 1]] = value
+  writeFileSync(memoryConfigPath(), `${JSON.stringify(raw, null, 2)}\n`, 'utf8')
 }
 
 export function memoryConfigMtime(): number {

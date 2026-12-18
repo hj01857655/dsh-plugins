@@ -1,5 +1,139 @@
 # Changelog
 
+## Unreleased — skills carry a category layer (DevEco parity)
+
+Skill storage moved from the flat `<root>/<name>/SKILL.md` to DevEco's
+`<root>/<category>/<name>/SKILL.md` layout: `SkillRecord.category`,
+`isCategoryName` (same kebab grammar as the name), a `category:` frontmatter
+line written and parsed on round-trip, and every store method category-first
+(`read`/`write`/`delete`/`writeFile`/`removeFile`/`readFile`). `list()`
+reads both layouts — legacy flat files read back under `general` — and
+sorts by category then name, with an optional category filter. The model-facing
+tools follow DevEco's schema: `skill-manage` takes a required `category` for
+every action, `skill-list` filters by category, `skill-view` requires
+category + name. The panel's skill feed groups by category and the viewer
+fetches `?category=&name=`. The five real skills on disk were migrated into
+`reverse-engineering/` and the placeholder residue was deleted.
+
+## Unreleased — /auto-skill slash command (DevEco parity)
+
+The manual distillation entry is now a slash command like DevEco's: registered
+through `ctx.commands.register` (`@deepseek-ai/dsh-command-auto-skill`,
+inject `commands`), the handler runs `reviewSkillsNow` against the session of
+the exact agent whose UI received the command — not whichever agent happened
+to be first in the list. All three entries (command, `skill-review-trigger`
+tool, panel button) share one path and one `skills.enabled` gate. New deps:
+`@deepseek-ai/dsh-commands`, `@deepseek-ai/dsh-brand`.
+
+## Unreleased — skill review forks review the conversation they are meant to distill
+
+The review forks are unseeded (`agents.create` without `seed`, per the same
+contract as the memory fork), but the prompt carried only the review
+instructions — no conversation text. The child therefore reviewed nothing and
+answered `nothing-to-save`; the two placeholder skills written earlier today were
+exactly that artifact. All three review paths (auto skill fork, combined fork,
+manual entry) now inline the current turn's rows (`[role] text`, 4000-char cap)
+into the fork's first message, matching the extraction prompt's shape. The
+manual entry is also gated on `skills.enabled` inside `reviewSkillsNow` itself,
+so the panel button and the `skill-review-trigger` tool share one gate.
+
+## Unreleased — manual skill distillation button (DevEco /auto-skill parity)
+
+The procedural-memory modal gains a `distill this conversation` button
+(footer, alongside Done): POST `/api/context-memory.review` runs the same
+`reviewSkillsNow` the tool runs, toasts the written count, and refreshes the
+list. The rail's skills entry is always rendered now (it was gated on
+`skills.length > 0`, so with zero skills — the state most needing the modal —
+the entry never appeared). Routes smoke test updated to the new count (10).
+
+## Unreleased — recall injects memory bodies (DevEco parity)
+
+The pre-step injection block now carries the memory bodies, not one-line
+summaries: `### name (type)` + content, matching DevEco's `getMemoriesForPrompt`
+shape — a recalled memory the model only sees as a name+description row is a
+pointer, not knowledge. Two caps replace the single char budget:
+`maxInjectItemChars` (2000, a long memory cannot eat the budget) and
+`maxInjectChars` (2000 → 6000, sized for bodies). Items are visited in score
+order, so the drop order is relevance order. The renderer is extracted as
+`buildRecallInjectionBlock` (pure, exported) with four tests pinning the body
+shape, per-item truncation, budget drop order, and the empty-hit header.
+
+## Unreleased — recall call counts reach the panel
+
+`recalls.jsonl` was append-only with no reader: `recordRecall` wrote rows but
+`allMemories()` never loaded them, so panel memories carried no `recalledCount`
+and the feed card's "recalled N×" line never rendered. `MemoryStorage.recallCounts()`
+now aggregates the log per name, and the panel payload enriches each memory with
+its count when non-zero. Counts are best-effort: a torn row is skipped, a missing
+log means all-zero.
+
+## Unreleased — settings panel in the web UI
+
+The five switches now have a UI: a ⚙️ button in the panel topbar opens a
+settings modal with one toggle per switch (memory master / recall / extraction /
+auto dream / skill), each showing its source (config or default) and a one-line
+explanation. Toggling POSTs `/api/context-memory.config`, which writes the
+dotted key into `memory-config.json` via `writeMemoryConfigSwitch`; the plugin
+hot-reloads on mtime, so the next request runs on the new value — no restart.
+This is the DSH counterpart of DevEco's TUI Memory settings panel, which had no
+UI here before the switches were wired.
+
+## Unreleased — the effective switches are now actually enforced
+
+The config-declared switches that had no gating point are wired:
+`memory.enabled` gates the prompt index section and the explicit capture pass;
+`memoryRecall.enabled` gates recall injection (combined with the master switch);
+`autoDream.enabled` gates automatic consolidation at turn end (the manual
+`dream-trigger` tool stays available either way). Each reads through the
+config-refresh closure, so a hot-reload takes effect without a restart.
+Previously these three reported "on" while controlling nothing.
+
+## Unreleased — CLI `config` command
+
+`dsh-context-memory config` prints the plugin's own switch set — memory
+(master), recall, extraction, auto dream, skill — with each one's effective
+value (config file wins, otherwise the plugin default), the dotted config key,
+and the source. Written against DSH's config shape, not copied from DevEco's
+panel labels.
+
+## Unreleased — dropped `visibleRecall` / `visibleWrite`
+
+In DevEco these gate TUI chat decoration only: `visibleWrite` queues the
+"📝 Memory 'x' created" notice and decorates the memory-write tool title
+(`index.ts:1471-1484`), `visibleRecall` does the same for memory-search
+(`index.ts:1048-1052`, `1532-1539`), and both notices are delivered through the
+`experimental.text.complete` hook as chat prefix text (`index.ts:1363-1368`).
+DSH tools return plain text blocks with no title/metadata decoration surface
+and the host exposes no text-complete hook, so there was no counterpart to
+port — the fields, defaults, CLI rows and README entry are gone. Removing them
+changes no behavior.
+
+## Unreleased — skill system opt-in switches (DevEco parity)
+
+`SkillConfig` gains the two upstream switches: `enabled` (the whole skill
+system — tools, manual review, prompt injection) and `autoTrigger` (the
+count-based background review), both defaulting to `false` as in DevEco's
+`DEFAULT_PLUGIN_CONFIG.skills`. Previously the system was unconditionally on:
+`SKILLS_GUIDANCE` was injected every session and skill reviews fired on
+`reviewInterval` regardless of config. Now: the guidance section registers only
+when enabled; `skill-manage` / `skill-review-trigger` stay registered but answer
+with an enable hint until configured on; auto-triggering additionally requires
+`autoTrigger` (`shouldTriggerExtraction` parity with DevEco `skills/trigger.ts`).
+Tools read the switch through a getter so a config hot-reload is honored at
+execute time.
+
+## Unreleased — cumulative extraction threshold (DevEco parity)
+
+Ported DevEco Code's `extractionThreshold.ts`: extraction now triggers only
+after N messages + M turns since last extraction (default: 5 messages + 3 turns),
+not every turn. New module `src/extraction-threshold.ts` exports state management
+functions (`shouldTriggerExtraction`, `incrementTurnCounter`, `resetTurnCounter`,
+`incrementSkillCounter`, `resetSkillCounter`, `markExtractionStarted`,
+`markExtractionCompleted`). The `turn/end` handler increments counters and checks
+the cumulative threshold before allowing extraction; counters reset on completion.
+`types.ts` gains `enabled: boolean` in `ExtractionConfig` to match DevEco's
+`extraction.enabled` switch. Default config: `{ enabled: true, minMessages: 5, throttle: 3 }`.
+
 ## Unreleased — one store, not two: storageFor resolves the session cwd
 
 `storageFor()` with no argument fell through to `globalStoreDir(undefined)` →
