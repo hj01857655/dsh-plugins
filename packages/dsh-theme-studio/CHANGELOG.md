@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — Plugin Manager display metadata
+
+The bundle now exports `locale/en.json` and `locale/zh.json` carrying
+`meta.title` / `meta.description` (Plugin Manager previously fell back to the
+package name and manifest description), an `icon.svg` beside the `./icon` export,
+and `engines.dsh` (`^0.3.0-rc.4`, the running version's lower bound). Runtime
+behavior is unchanged. The manifest description's preset count (12) is aligned
+with the README (14), and the README badges and source-clone link now point at
+the dsh-plugins monorepo instead of the pre-merge standalone repo.
+
 ## 0.10.0
 
 **The font size is one of three now, and this plugin only ever meant one of them.**

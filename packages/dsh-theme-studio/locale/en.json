@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Theme Studio",
+    "description": "Customize the dsh UI theme: accent presets, dark-mode aware accents with a contrast guard, density, font family, animation toggle, and raw design-token overrides."
+  }
+}
