@@ -1,5 +1,10 @@
 /**
- * Browser half of dsh-theme-studio: its page inside Settings.
+ * Browser half of dsh-theme-studio: its own main panel, opened from a sidebar entry.
+ *
+ * The entry used to live in the Settings page. It moved to the sidebar because a
+ * theme is something consulted while working, not something configured once —
+ * the sidebar owns the launcher row and the selected state, this plugin owns
+ * the panel the row opens.
  *
  * This half owns the bridge between the panel's stored preferences and dsh's
  * theme service. The panel itself (view.tsx) is a pure view — it never touches
@@ -17,12 +22,16 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
-import type { SettingsSectionOwnerProps } from '@deepseek-ai/dsh-client-ui-settings/client'
+import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { ThemeRuntime } from '@deepseek-ai/dsh-client-ui-theme/client'
+// Type-only: the `main` keyed slot and the `sidebar.panellist` list are declared by
+// ui-layout and ui-sidebar, and both augmentations must be in scope to register.
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 
 import type { ThemePreferences } from '../types.js'
 import { NS, en, zh } from './locales.js'
 import { ThemePanel } from './view.js'
+import { ThemeStudioIcon } from './PanelIcon.js'
 import { loadPreferences } from './preferences.js'
 import { loadCustomThemes } from './custom-storage.js'
 import { resolveOverrides, type TokenOverrides } from '../apply.js'
@@ -127,6 +136,9 @@ export function useApplyBridge(): ApplyBridge {
   return bridge
 }
 
+/** Identity shared by the sidebar row and the main panel it opens. */
+export const PANEL_ID = 'theme-studio' as MainPanelId
+
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-theme-studio: dictionaries')
 
@@ -218,15 +230,31 @@ export function apply(ctx: ClientContext): void {
     }
   }, 'dsh-theme-studio: theme override layer')
 
-  ctx.slots.inject('settings.section', () => ctx.slots.register(
+  // The panel itself: a global panel selected by the sidebar row below, with no
+  // Session binding — a theme applies app-wide, so it must not be torn down
+  // with one conversation. Registered through `inject` so a host without the
+  // layout service keeps working.
+  ctx.slots.inject('main', () => ctx.slots.register(
     {
-      name: 'settings.section',
-      id: 'theme-studio',
-      order: 47,
-      label: () => ctx.locale.bind(NS)('nav'),
+      name: 'main',
+      key: PANEL_ID,
       locale: NS,
     },
     ThemePanel,
+  ))
+
+  // The launcher row. The sidebar renders the button, resolves the label, and
+  // reports selection through the icon share; this registration supplies all
+  // three.
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register(
+    {
+      name: 'sidebar.panellist',
+      id: PANEL_ID,
+      order: 70,
+      label: () => ctx.locale.bind(NS)('nav'),
+      locale: NS,
+    },
+    ThemeStudioIcon,
   ))
 }
 

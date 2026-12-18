@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — The panel moved from Settings to the sidebar
+
+The entry used to live in the Settings page; it now opens as its own main panel
+from a sidebar launcher row (`sidebar.panellist`, order 70) — a theme is
+consulted while working, not configured once. The panel registers as a global
+`main` keyed panel with no Session binding, matching dsh-context-memory's
+shape; the settings.section registration is gone. New: `client/PanelIcon.tsx`
+supplies the palette glyph the sidebar renders.
+
 ## Unreleased — Surface hierarchy now mirrors the host's own token blocks
 
 The derived surfaces used one weight ladder for both modes, which built a
