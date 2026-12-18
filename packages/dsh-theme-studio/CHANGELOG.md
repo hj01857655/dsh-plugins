@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased — Surface hierarchy now mirrors the host's own token blocks
+
+The derived surfaces used one weight ladder for both modes, which built a
+hierarchy the host never ships: light-mode panels darkened off a tinted canvas
+while the host paints layer-1/2/3 at the *same* shade as bg-base, and the
+sidebar fill sat *lighter* than the canvas in light mode while the host's fill
+is always one shade *deeper*. Every region therefore drifted off the page it
+floated on — sidebar, bubbles, composer and main layout visibly not one theme.
+`surfaceTokens` now mirrors the host's two blocks per token (verified against
+`@deepseek-ai/dsh-client-ui-theme/lib/client.js`): layers share the canvas in
+light and climb 875/850/800-style in dark; sidebar-fill, code block and
+turn trigger sit one step off the canvas in both modes; bubbles are a ~3% brand
+tint in light (the host's deepseek-50) and the layer-2 shade in dark; the
+composer matches the canvas in light and layer-2 in dark; selected sidebar rows
+step one off the fill, deeper in light and lighter in dark.
+
+Seven high-visibility surfaces also joined the whitelist —
+`--dsw-specific-bubble`, `--dsw-specific-bubble-highlight`,
+`--dsw-specific-menu`, `--dsw-specific-input-major`,
+`--dsw-specific-sidebar-nav-item-active(-accent)` and
+`--dsw-alias-bg-skeleton` — plus `--dsw-specific-sidebar-fill`, which the
+sidebar column paints with instead of bg-base and was the reason a preset
+recolored everything except the sidebar.
+
 ## Unreleased — Plugin Manager display metadata
 
 The bundle now exports `locale/en.json` and `locale/zh.json` carrying
