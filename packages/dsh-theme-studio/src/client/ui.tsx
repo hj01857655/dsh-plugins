@@ -420,7 +420,8 @@ export function Input({
         width: '100%',
         boxSizing: 'border-box',
         fontFamily: 'inherit',
-        outline: 'none',
+        // no outline override: the host's global :focus-visible rule draws the
+        // ring (--dsw-focus-ring-*), the same way the host's own inputs do
         transition: 'border-color 0.15s',
         ...style,
       }}
@@ -449,7 +450,8 @@ export function Select({
         color: T.text,
         cursor: 'pointer',
         fontFamily: 'inherit',
-        outline: 'none',
+        // no outline override: the host's global :focus-visible rule draws the
+        // ring (--dsw-focus-ring-*), the same way the host's own inputs do
         ...style,
       }}
     >
@@ -476,7 +478,8 @@ export function Textarea({
         width: '100%',
         boxSizing: 'border-box',
         fontFamily: 'inherit',
-        outline: 'none',
+        // no outline override: the host's global :focus-visible rule draws the
+        // ring (--dsw-focus-ring-*), the same way the host's own inputs do
         resize: 'vertical',
         lineHeight: 1.5,
         ...style,
