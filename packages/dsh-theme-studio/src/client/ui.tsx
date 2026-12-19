@@ -79,7 +79,9 @@ function ensureStyles(): void {
 .dsh-spin{animation:dsh-spin .6s linear infinite}
 .ts-preset-card{cursor:pointer;border-radius:var(--dsw-radius-md);padding:12px;border:1px solid var(--dsw-alias-border-l2);background:transparent;transition:transform .15s ease,box-shadow .15s ease,border-color .15s ease,background .15s ease}
 .ts-preset-card:hover{transform:translateY(-2px);box-shadow:var(--dsw-elevation-soft)}
-.ts-preset-card.is-selected{border:2px solid var(--dsw-alias-brand-primary);background:var(--dsw-alias-interactive-bg-hover-accent)}
+.ts-preset-card:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.ts-preset-card.is-selected{border-color:var(--dsw-alias-brand-primary);box-shadow:inset 0 0 0 1px var(--dsw-alias-brand-primary);background:var(--dsw-alias-interactive-bg-hover-accent)}
+.ts-preset-card.is-selected:hover{box-shadow:inset 0 0 0 1px var(--dsw-alias-brand-primary),var(--dsw-elevation-soft)}
   `
   document.head.appendChild(el)
 }
@@ -307,8 +309,14 @@ export function Card({
       style={{
         borderRadius: T.radiusMd,
         border: `1px solid ${T.border}`,
-        background: T.bg,
+        background: 'transparent',
         overflow: 'hidden',
+        // The panel root is a flex column with a bounded height. A flex item
+        // with non-visible overflow gets an automatic minimum size of zero
+        // (CSS flexbox spec), so this card would be compressed to its two
+        // border pixels and clip its whole body. Pinning flexShrink keeps the
+        // card at content height; the root scrolls instead.
+        flexShrink: 0,
         ...style,
       }}
     >

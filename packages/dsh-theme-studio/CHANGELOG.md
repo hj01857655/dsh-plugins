@@ -1,5 +1,75 @@
 # Changelog
 
+## Unreleased — Hover preview, complete hand-authored palettes, unified panel surfaces
+
+The static preview card is gone: hovering a preset, custom-theme or market card
+now paints that theme on the real host through a separate override layer, and
+leaving the card restores the committed palette. The preview never writes
+preferences or storage. A "Previewing" badge marks the temporary state.
+
+One Dark and Low Contrast name their surfaces explicitly instead of deriving
+them from the accent; both maps were partial, leaving sidebar, bubbles, menus,
+code blocks, scrollbars and borders tinted by the accent. All 27 surface tokens
+are now specified, and an explicit palette missing any of them throws at load
+time instead of silently falling back.
+
+Panel surfaces follow one rule: cards carry no fill, so the host canvas shows
+through; controls and the density track use `bg-layer-1`, selected segments use
+`bg-layer-2`. The old mix of layer-2 cards, layer-1 inputs and a transparent
+hover track read as three unrelated greys under One Dark.
+
+## Unreleased — Ten font presets, cross-platform stacks
+
+The font row offered three families (System / Monospace / Serif); users asked
+for more, and asked for presets rather than a free-text field. The row now
+offers ten: System, YaHei, Sans, Hei, Song, Fangsong, Kai, Serif, Monospace,
+Rounded — offered as a dropdown rather than a Segmented row, because a single
+grid wide enough for ten labels would overflow the panel instead of fitting it,
+and splitting the row at a boundary only hides that.
+
+Every stack is cross-platform on purpose: this panel is distributed, not run
+on one machine. Each CJK face is tried macOS name → Windows name → Linux Noto →
+generic keyword, so a Mac user gets Kaiti SC where a Windows user gets KaiTi
+instead of everyone but Windows rendering a missing-glyph box. Sans stacks
+keep the host's own leading platform stack; serif stacks lead with a Latin
+serif so English text in a mixed message does not inherit the CJK face.
+
+## Unreleased — The preset picker picks one theme, not one mode
+
+The Light/Dark segmented switch next to the preset grid edited *which half* of
+the pair the grid wrote to — it never changed how the UI rendered, because mode
+is the host's business (official Appearance / system scheme). Read as a view
+toggle, it changed nothing visible and users concluded the panel was broken.
+The picker now selects one theme: a preset carries both halves, so one click
+recolors light and dark at once. `darkPreset`'s split-pair path still exists
+for stored values, custom themes and imports — the panel just no longer offers
+the switch that made it the default surface.
+
+## Unreleased — The panel fills its column and scrolls
+
+The main slot's own panel is `overflow: hidden`, so a root that grew with its
+content was clipped at the bottom instead of scrolled — every section below the
+fold silently unreachable — and a bare `maxWidth: 860` left the right half of a
+wide window unpainted, which read as "the panel only covers half the page". The
+root is now the scroll container (`flex: 1`, `minHeight: 0`, `overflowY: auto`)
+and fills the column with `width: 100%`.
+
+## Unreleased — Light-mode accent guard, and the preset side switch stops lying
+
+The dark contrast guard left its mirror failure mode silent: a pale accent that
+reads fine as a link on white vanishes as a button fill, because the host paints
+the button label in near-white on that fill in light mode. `ensureLightContrast`
+now darkens past a 0.6 luminance ceiling — far above the dark guard's 0.18,
+because a 4.5:1 floor would fire on Nord's own accent and mangle shipped data;
+this guard exists for the catastrophic case, a near-white fill where the label
+vanishes entirely. `resolveOverrides` reports `lightAdjusted` alongside
+`contrastAdjusted`, and the panel badges which side moved.
+
+The preset section's Light/Dark segmented switch read as a view toggle while it
+edited which mode the grid writes to — flipping it changed nothing visible and
+users assumed the panel was broken. A caption now names the mode the grid is
+choosing for on every render.
+
 ## Unreleased — The panel moved from Settings to the sidebar
 
 The entry used to live in the Settings page; it now opens as its own main panel

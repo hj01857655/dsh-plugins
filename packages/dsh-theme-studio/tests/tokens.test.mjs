@@ -12,11 +12,12 @@ import assert from 'node:assert/strict'
 
 import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '@deepseek-ai/dsh-client-ui-theme'
 import {
-  DENSITY_FONT_SIZE, FONT_TOKENS, TEXT_FONT_SIZE_MAX, TEXT_FONT_SIZE_MIN, VERIFIED_TOKENS,
+  DENSITY_FONT_SIZE, TEXT_FONT_SIZE_MAX, TEXT_FONT_SIZE_MIN, VERIFIED_TOKENS,
   accentTokens, densityForFontSize, isVerifiedToken, tint,
 } from '../lib/tokens.js'
+import { FONT_OPTIONS, FONT_IDS } from '../lib/fonts.js'
 import { PRESETS, getPreset } from '../lib/themes.js'
-import { DEFAULT_PREFERENCES } from '../lib/types.js'
+import { DEFAULT_PREFERENCES, FONT_VALUES } from '../lib/types.js'
 import { overriddenTokenNames } from '../lib/apply.js'
 
 /** Names an earlier version invented; they must never reappear. */
@@ -39,7 +40,6 @@ const INVENTED = [
 function everyTokenName() {
   const names = new Set()
   const maps = [accentTokens('#123456')]
-  for (const map of Object.values(FONT_TOKENS)) maps.push(map)
   for (const map of maps) {
     for (const name of Object.keys(map)) names.add(name)
   }
@@ -61,7 +61,7 @@ test('every token name the override layer can contain is verified', () => {
   for (const preset of PRESETS.map((p) => p.id).concat([null])) {
     combos.push({ ...DEFAULT_PREFERENCES, preset })
   }
-  for (const fontFamily of ['system', 'mono', 'serif']) {
+  for (const fontFamily of FONT_VALUES) {
     combos.push({ ...DEFAULT_PREFERENCES, fontFamily })
   }
   for (const density of ['compact', 'comfortable', 'spacious']) {
@@ -175,7 +175,7 @@ test('DENSITY_FONT_SIZE: the content font size is NOT a token this plugin writes
   for (const preset of PRESETS.map((p) => p.id).concat([null])) {
     for (const name of overriddenTokenNames({ ...DEFAULT_PREFERENCES, preset })) written.add(name)
   }
-  for (const fontFamily of ['system', 'mono', 'serif']) {
+  for (const fontFamily of FONT_VALUES) {
     for (const name of overriddenTokenNames({ ...DEFAULT_PREFERENCES, fontFamily })) written.add(name)
   }
   for (const density of Object.keys(DENSITY_FONT_SIZE)) {
@@ -202,17 +202,18 @@ test('densityForFontSize: matches each preset, and reports a miss as null', () =
   }
 })
 
-test('FONT_TOKENS: no entry for the host default font', () => {
+test('FONT_OPTIONS: no entry for the host default font', () => {
   // dsh ships its own platform-appropriate stack; 'system' means "keep it".
-  assert.equal(FONT_TOKENS['system'], undefined)
-  assert.deepEqual(Object.keys(FONT_TOKENS).sort(), ['mono', 'serif'])
+  assert.equal(FONT_IDS.includes('system'), false)
+  assert.ok(FONT_IDS.length >= 9, `expected a wide family row, saw ${FONT_IDS.length}`)
 })
 
-test('FONT_TOKENS: every family sets both family and mono', () => {
-  for (const [key, map] of Object.entries(FONT_TOKENS)) {
-    assert.ok(map['--dsw-font-family'] !== undefined, `${key} missing --dsw-font-family`)
-    assert.ok(map['--dsw-font-mono'] !== undefined, `${key} missing --dsw-font-mono`)
+test('FONT_OPTIONS: every family writes a non-empty stack', () => {
+  for (const option of FONT_OPTIONS) {
+    assert.ok(option.stack.length > 0, `${option.id} has an empty stack`)
+    assert.ok(option.labelKey.startsWith('font'), `${option.id} carries no locale key`)
   }
+  assert.equal(new Set(FONT_IDS).size, FONT_IDS.length, 'duplicate font ids')
 })
 
 // ─── Presets ───────────────────────────────────────────────────

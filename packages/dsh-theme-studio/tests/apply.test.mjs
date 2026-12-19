@@ -13,7 +13,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { overriddenTokenNames, resolveOverrides } from '../lib/apply.js'
-import { DEFAULT_PREFERENCES } from '../lib/types.js'
+import { DEFAULT_PREFERENCES, FONT_VALUES } from '../lib/types.js'
 import { PRESETS, getPreset } from '../lib/themes.js'
 import { SURFACE_TOKEN_NAMES, VERIFIED_TOKENS } from '../lib/tokens.js'
 
@@ -115,6 +115,20 @@ test('every preset emits surface and accent tokens on BOTH sides', () => {
   }
 })
 
+test('hand-authored palettes cover the full surface family, not a partial slice', () => {
+  // One Dark and Low Contrast name their surfaces explicitly instead of deriving
+  // them from the accent. A partial override list silently falls back to the
+  // accent-derived value for the missing names, which is why parts of the shell
+  // kept a blue wash while the rest followed the palette.
+  for (const id of ['one-dark', 'low-contrast']) {
+    const preset = getPreset(id)
+    for (const name of SURFACE_TOKEN_NAMES) {
+      assert.ok(preset.tokens[name] !== undefined, `${id} light palette is missing ${name}`)
+      assert.ok(preset.darkTokens[name] !== undefined, `${id} dark palette is missing ${name}`)
+    }
+  }
+})
+
 test('a preset WITH a dark palette uses it on the dark side', () => {
   const preset = PRESETS.find((p) => p.darkTokens !== undefined)
   assert.ok(preset !== undefined, 'expected at least one dark-aware preset')
@@ -167,17 +181,38 @@ test('the accent drives the whole family, not one token', () => {
 })
 
 // ─── Contrast guard ────────────────────────────────────────────
-test('the contrast guard may only change the dark side', () => {
-  const { overrides } = resolveOverrides({ ...base, accentColor: '#050505' }, true)
-  assert.equal(overrides['--dsw-alias-state-business-primary'].light, '#050505')
+test('the dark guard may only change the dark side', () => {
+  // Both accents set, so each side is defined by its own accent and the
+  // guards cannot be confused by the fill-both-sides path.
+  const { overrides } = resolveOverrides(
+    { ...base, accentColor: '#4d6bfe', darkAccentColor: '#050505' }, true,
+  )
+  assert.equal(overrides['--dsw-alias-state-business-primary'].light, '#4d6bfe')
   assert.notEqual(overrides['--dsw-alias-state-business-primary'].dark, '#050505')
 })
 
-test('contrastAdjusted is reported only when the guard fired', () => {
-  assert.equal(resolveOverrides({ ...base, accentColor: '#88c0d0' }, true).contrastAdjusted, false)
-  assert.equal(resolveOverrides({ ...base, accentColor: '#050505' }, true).contrastAdjusted, true)
-  // No accent at all cannot be adjusted.
+test('the light guard may only change the light side', () => {
+  // Symmetric to the dark test; the dark accent clears the dark guard so the
+  // dark half is asserted against the pick itself.
+  const { overrides } = resolveOverrides(
+    { ...base, accentColor: '#e8e8e8', darkAccentColor: '#4d6bfe' }, false,
+  )
+  assert.notEqual(overrides['--dsw-alias-state-business-primary'].light, '#e8e8e8')
+  assert.equal(overrides['--dsw-alias-state-business-primary'].dark, '#4d6bfe')
+})
+
+test('contrastAdjusted is reported only when the dark guard fired', () => {
+  assert.equal(resolveOverrides({ ...base, darkAccentColor: '#88c0d0' }, true).contrastAdjusted, false)
+  assert.equal(resolveOverrides({ ...base, darkAccentColor: '#050505' }, true).contrastAdjusted, true)
+  // No dark accent at all cannot be adjusted.
   assert.equal(resolveOverrides({ ...base }, true).contrastAdjusted, false)
+})
+
+test('lightAdjusted is reported only when the light guard fired', () => {
+  assert.equal(resolveOverrides({ ...base, accentColor: '#4d6bfe' }, false).lightAdjusted, false)
+  assert.equal(resolveOverrides({ ...base, accentColor: '#e8e8e8' }, false).lightAdjusted, true)
+  // No light accent at all cannot be adjusted.
+  assert.equal(resolveOverrides({ ...base }, false).lightAdjusted, false)
 })
 
 // ─── Fonts ─────────────────────────────────────────────────────
@@ -271,7 +306,7 @@ test('the host font family is left alone unless an alternative is chosen', () =>
 })
 
 test('choosing an alternative font family does write both family tokens', () => {
-  for (const fontFamily of ['mono', 'serif']) {
+  for (const fontFamily of FONT_VALUES.filter((f) => f !== 'system')) {
     const { overrides } = resolveOverrides({ ...base, fontFamily }, false)
     assert.ok(overrides['--dsw-font-family'] !== undefined, `${fontFamily} missed --dsw-font-family`)
     assert.ok(overrides['--dsw-font-mono'] !== undefined, `${fontFamily} missed --dsw-font-mono`)

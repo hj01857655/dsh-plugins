@@ -2,9 +2,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
-  darken, ensureDarkContrast, exportTheme, hexToRgb, lighten, luminance, parseTheme, rgbToHex,
+  darken, ensureDarkContrast, ensureLightContrast, exportTheme, hexToRgb, lighten, luminance, parseTheme, rgbToHex,
 } from '../lib/io.js'
-import { DEFAULT_PREFERENCES, normalizePreferences } from '../lib/types.js'
+import { DEFAULT_PREFERENCES, FONT_VALUES, normalizePreferences } from '../lib/types.js'
 
 test('exportTheme → parseTheme: round-trips every field', () => {
   const prefs = {
@@ -94,7 +94,7 @@ test('both entry points reject an unknown font family identically', () => {
 })
 
 test('every font family the plugin can emit round-trips unchanged', () => {
-  for (const fontFamily of ['system', 'mono', 'serif']) {
+  for (const fontFamily of FONT_VALUES) {
     assert.equal(normalizePreferences({ fontFamily }).fontFamily, fontFamily)
     assert.equal(parseTheme(JSON.stringify({ fontFamily })).fontFamily, fontFamily)
   }
@@ -182,6 +182,36 @@ test('ensureDarkContrast: the raised color is a real, parseable hex', () => {
 
 test('ensureDarkContrast: unparseable input is returned unchanged and unadjusted', () => {
   const result = ensureDarkContrast('garbage')
+  assert.equal(result.adjusted, false)
+  assert.equal(result.color, 'garbage')
+})
+
+// ─── Light-mode contrast guard ─────────────────────────────────
+// The mirror failure mode: a pale accent reads fine as a link on white but
+// vanishes as a button fill, because the host paints the button label in
+// near-white on that fill in light mode. The dark guard alone left this
+// silent — no warning, just a disappearing label.
+
+test('ensureLightContrast: leaves a dark accent alone', () => {
+  const result = ensureLightContrast('#4d6bfe')
+  assert.equal(result.adjusted, false)
+  assert.equal(result.color, '#4d6bfe')
+})
+
+test('ensureLightContrast: darkens a too-pale accent and reports it', () => {
+  const result = ensureLightContrast('#e8e8e8')
+  assert.equal(result.adjusted, true)
+  assert.ok(luminance(result.color) <= 0.6, 'adjusted color must clear the ceiling')
+  assert.notEqual(result.color, '#e8e8e8')
+})
+
+test('ensureLightContrast: the lowered color is a real, parseable hex', () => {
+  const result = ensureLightContrast('#f5f5f5')
+  assert.ok(hexToRgb(result.color) !== null, 'must stay a valid color')
+})
+
+test('ensureLightContrast: unparseable input is returned unchanged and unadjusted', () => {
+  const result = ensureLightContrast('garbage')
   assert.equal(result.adjusted, false)
   assert.equal(result.color, 'garbage')
 })

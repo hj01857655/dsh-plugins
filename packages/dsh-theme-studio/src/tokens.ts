@@ -303,24 +303,8 @@ export function densityForFontSize(px: number): Density | null {
   return null
 }
 
-/**
- * Font family → the two verified family tokens.
- *
- * As with density, `'system'` has no entry on purpose: dsh already ships
- * `--dsw-font-family` with a platform-appropriate stack, so "System" means
- * "leave the host's own choice alone" rather than "write a near-identical stack
- * over it". Only the two genuine alternatives write anything.
- */
-export const FONT_TOKENS: Record<string, Record<string, string>> = {
-  mono: {
-    '--dsw-font-family': "'Cascadia Code', 'JetBrains Mono', Consolas, monospace",
-    '--dsw-font-mono': "'Cascadia Code', 'JetBrains Mono', Consolas, monospace",
-  },
-  serif: {
-    '--dsw-font-family': "Georgia, 'Times New Roman', serif",
-    '--dsw-font-mono': "'Cascadia Code', Consolas, monospace",
-  },
-}
+// Font-family options live in `fonts.ts` as a data table (FONT_OPTIONS); the
+// stacks they carry are defined there so adding a font stays one line of data.
 
 /**
  * CSS that suppresses motion, injected as a stylesheet rather than set as

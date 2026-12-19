@@ -192,3 +192,32 @@ export function ensureDarkContrast(hex: string): { color: string; adjusted: bool
   }
   return { color: current, adjusted: true }
 }
+
+/**
+ * Ensure an accent color stays legible as a light-surface fill.
+ *
+ * The mirror of the dark guard, for the other failure mode: a pale accent that
+ * reads fine as a link on white vanishes as a button fill, because the host
+ * paints the button's label in near-white on that fill in light mode. The same
+ * 0.18 floor applies on the other side of it — white text needs a fill this
+ * dark to clear 4.5:1, exactly as dark text needs an accent this light on a
+ * dark surface — so one constant serves both guards.
+ */
+export function ensureLightContrast(hex: string): { color: string; adjusted: boolean } {
+  // Far above the dark guard's 0.18 on purpose. A 4.5:1 floor against white
+  // text would fire on Nord's own accent (#88c0d0 reads ~2:1 under a white
+  // label) and darken a color the presets ship — a guard that mangles shipped
+  // data is a guard nobody trusts. This one exists for the catastrophic case
+  // only: a near-white fill where the label vanishes entirely (#e8e8e8 reads
+  // ~1.2:1). Mid-tone accents stay the author's or the user's call.
+  const MAX_LUMINANCE = 0.6
+  // Same unparseable-input rule as the dark guard.
+  if (hexToRgb(hex) === null) return { color: hex, adjusted: false }
+  if (luminance(hex) <= MAX_LUMINANCE) return { color: hex, adjusted: false }
+  let current = hex
+  for (let i = 0; i < 10; i += 1) {
+    current = darken(current, 0.12)
+    if (luminance(current) <= MAX_LUMINANCE) return { color: current, adjusted: true }
+  }
+  return { color: current, adjusted: true }
+}

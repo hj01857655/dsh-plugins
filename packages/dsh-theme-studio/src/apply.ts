@@ -29,9 +29,10 @@
 
 import type { ThemePreferences, ThemePreset } from './types.js'
 import { CUSTOM_ID_PREFIX } from './types.js'
-import { FONT_TOKENS, accentTokens } from './tokens.js'
+import { DEFAULT_MONO_STACK, fontOption } from './fonts.js'
+import { accentTokens } from './tokens.js'
 import { getPreset } from './themes.js'
-import { ensureDarkContrast, parseCustomCss } from './io.js'
+import { ensureDarkContrast, ensureLightContrast, parseCustomCss } from './io.js'
 
 /** One token's value in each palette — the shape `overrideTokens` demands. */
 export interface TokenModes {
@@ -47,6 +48,8 @@ export interface ResolvedTheme {
   overrides: TokenOverrides
   /** True when the dark-mode contrast guard changed the chosen accent. */
   contrastAdjusted: boolean
+  /** True when the light-mode contrast guard changed the chosen accent. */
+  lightAdjusted: boolean
   /** The accent in effect per mode, for the panel to display. */
   accent: { light: string | null; dark: string | null }
 }
@@ -55,29 +58,39 @@ export interface ResolvedTheme {
  * Resolve the accent color into a light/dark pair.
  *
  * Each side is guarded independently: a color that reads well on white can sink
- * into a dark surface, and a dark-mode accent can be too pale on white. The
- * guard only ever touches the dark side, because that is the case it was
- * measured for.
+ * into a dark surface (dark guard, lightening it), and a pale accent that reads
+ * fine as a link on white vanishes as a button fill (light guard, darkening
+ * it). Both report separately so the panel can say which side moved.
  */
 function resolveAccentPair(prefs: ThemePreferences): {
   light: string | null
   dark: string | null
   adjusted: boolean
+  lightAdjusted: boolean
 } {
   const lightRaw = prefs.accentColor
   const darkRaw = prefs.darkAccentColor ?? prefs.accentColor
 
-  const light = lightRaw !== null && lightRaw.trim() !== '' ? lightRaw : null
-
+  let light: string | null = lightRaw !== null && lightRaw.trim() !== '' ? lightRaw : null
   let dark: string | null = null
   let adjusted = false
+  let lightAdjusted = false
   if (darkRaw !== null && darkRaw.trim() !== '') {
     const guarded = ensureDarkContrast(darkRaw)
     dark = guarded.color
     adjusted = guarded.adjusted
   }
+  // A pale accent that reads fine as a link on white vanishes as a button fill,
+  // because the host paints the button's label in near-white on that fill in
+  // light mode. The dark guard alone left this failure mode silent — no
+  // warning, just a disappearing-label button.
+  if (light !== null) {
+    const guarded = ensureLightContrast(light)
+    lightAdjusted = guarded.adjusted
+    if (guarded.adjusted) light = guarded.color
+  }
 
-  return { light, dark, adjusted }
+  return { light, dark, adjusted, lightAdjusted }
 }
 
 /**
@@ -143,7 +156,7 @@ export function resolveOverrides(
   }
 
   // 2. An explicit accent color wins over the preset, per mode.
-  const { light, dark, adjusted } = resolveAccentPair(prefs)
+  const { light, dark, adjusted, lightAdjusted } = resolveAccentPair(prefs)
   if (light !== null) {
     const lightTokens = accentTokens(light)
     const darkTokens = dark !== null && dark !== light ? accentTokens(dark) : null
@@ -165,11 +178,18 @@ export function resolveOverrides(
   //    module writes. It goes through `ctx.theme.setFontSize()`, which is the
   //    same entry point the official Appearance control uses, so the two stay in
   //    agreement instead of one shadowing the other.
-  const family = FONT_TOKENS[prefs.fontFamily]
-  if (family !== undefined) {
-    for (const [name, value] of Object.entries(family)) {
-      overrides[name] = { light: value, dark: value }
-    }
+  //
+  //    'system' has no entry in FONT_OPTIONS on purpose — dsh already ships
+  //    --dsw-font-family with a platform-appropriate stack, and writing a
+  //    near-identical stack over it would only diverge from the host.
+  //
+  //    The mono token is written for every family, not only 'mono': the code
+  //    font is a constant, and a UI-font choice that silently rewrote code
+  //    blocks would surprise the user on the one surface they did not touch.
+  const option = fontOption(prefs.fontFamily)
+  if (option !== undefined) {
+    overrides['--dsw-font-family'] = { light: option.stack, dark: option.stack }
+    overrides['--dsw-font-mono'] = { light: DEFAULT_MONO_STACK, dark: DEFAULT_MONO_STACK }
   }
 
   // 4. Custom CSS last — it is the user's explicit escape hatch.
@@ -180,6 +200,7 @@ export function resolveOverrides(
   return {
     overrides,
     contrastAdjusted: adjusted,
+    lightAdjusted,
     accent: { light, dark: isDark ? dark : light },
   }
 }

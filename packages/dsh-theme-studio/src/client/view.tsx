@@ -19,18 +19,19 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 
-import type { CustomTheme, Density, FontFamily, ThemePreferences } from '../types.js'
+import type { CustomTheme, Density, FontFamily, ThemePreferences, ThemePreset } from '../types.js'
 import { DENSITY_VALUES, DEFAULT_PREFERENCES, normalizePreferences } from '../types.js'
+import { FONT_OPTIONS } from '../fonts.js'
 import { loadPreferences, savePreferences } from './preferences.js'
 import { loadCustomThemes, upsertCustomTheme, deleteCustomTheme, duplicateCustomTheme } from './custom-storage.js'
 import { themeFromAccent, buildThemePack, parseThemePack, normalizeCustomTheme } from '../custom.js'
 import { DENSITY_FONT_SIZE, densityForFontSize } from '../tokens.js'
 import { PRESETS } from '../themes.js'
 import { resolveOverrides } from '../apply.js'
-import { useApplyBridge } from './index.js'
+import { clearPreviewThemeBridge, setPreviewThemeBridge, useApplyBridge } from './index.js'
 import {
-  ensureStyles, Badge, Button, Card, ConfirmDialog, Field, Input, Modal, SectionTitle, Textarea,
-  ToastProvider, useToast,
+  ensureStyles, Badge, Button, Card, ConfirmDialog, Field, Input, Modal, SectionTitle, Select,
+  Textarea, ToastProvider, useToast,
 } from './ui.js'
 
 /**
@@ -61,6 +62,9 @@ type DensityKey = Density
 
 /** The template key for one density's label. */
 type DensityLabelKey = `density_${DensityKey}`
+
+/** The template key for one font family's label (fontSystem, fontYahei, …). */
+type FontLabelKey = `font${Capitalize<FontFamily>}`
 
 // ─── Preset card ───────────────────────────────────────────────
 /**
@@ -184,16 +188,30 @@ const TOKEN_GROUPS: { labelKey: 'tokenGroupAccent' | 'tokenGroupSurface' | 'toke
   },
 ]
 
-function PresetCard({ preset, selected, onClick }: {
+function PresetCard({ preset, selected, onClick, onPreview, onPreviewEnd }: {
   preset: { name: string; description: string; tokens: Record<string, string>; darkTokens?: Record<string, string> }
   selected: boolean
   onClick: () => void
+  onPreview?: () => void
+  onPreviewEnd?: () => void
 }): ReactNode {
   const swatch = (name: string): string => preset.tokens[name] ?? `var(${name})`
   return (
     <div
       className={`ts-preset-card${selected ? ' is-selected' : ''}`}
+      role="button"
+      tabIndex={0}
+      aria-pressed={selected}
       onClick={onClick}
+      onMouseEnter={onPreview}
+      onMouseLeave={onPreviewEnd}
+      onFocus={onPreview}
+      onBlur={onPreviewEnd}
+      onKeyDown={(e) => {
+        // The card is a div for layout freedom; give it the button contract so
+        // it is reachable and activatable from the keyboard.
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick() }
+      }}
     >
       <div
         style={{
@@ -246,8 +264,8 @@ function Segmented<T extends string>({ value, options, onChange }: {
   // document when this control unmounts (ui-plugin.md: unmounting removes them).
   const segStyles = (
     <style>{`
-.ts-seg{position:relative;display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:4px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-interactive-bg-hover)}
-.ts-seg-ind{position:absolute;top:4px;left:4px;width:calc((100% - 8px - 2px * (var(--ts-seg-count) - 1)) / var(--ts-seg-count));height:calc(100% - 8px);border:0;border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-soft);transform:translateX(calc(var(--ts-seg-index) * (100% + 2px)));transition:transform 160ms ease;pointer-events:none}
+.ts-seg{position:relative;display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:4px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1)}
+.ts-seg-ind{position:absolute;top:4px;left:4px;width:calc((100% - 8px - 2px * (var(--ts-seg-count) - 1)) / var(--ts-seg-count));height:calc(100% - 8px);border:0;border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-2);box-shadow:var(--dsw-elevation-soft);transform:translateX(calc(var(--ts-seg-index) * (100% + 2px)));transition:transform 160ms ease;pointer-events:none}
 .ts-seg-btn{box-sizing:border-box;position:relative;z-index:1;height:28px;padding:0 16px;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;line-height:20px;font-weight:500;white-space:nowrap;cursor:pointer;transition:color 120ms ease}
 .ts-seg-btn:hover{color:var(--dsw-alias-label-primary)}
 .ts-seg-btn.is-active{color:var(--dsw-alias-label-primary)}
@@ -314,87 +332,6 @@ function ColorRow({ value, onChange, placeholder }: {
   )
 }
 
-// ─── Preview ───────────────────────────────────────────────────
-function PreviewArea({ t, dark, accentApplied }: {
-  t: Translate
-  dark: boolean
-  accentApplied: string | null
-}): ReactNode {
-  return (
-    <Card
-      title={t('preview')}
-      icon="👁"
-      actions={<Badge color={dark ? 'info' : 'warning'}>{dark ? '🌙 dark' : '☀ light'}</Badge>}
-    >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
-          {([
-            ['accent', 'var(--dsw-alias-state-business-primary)'],
-            ['button', 'var(--dsw-alias-button-primary-fill)'],
-            ['label', 'var(--dsw-alias-label-primary)'],
-            ['surface', 'var(--dsw-alias-bg-layer-1)'],
-          ] as const).map(([label, token]) => (
-            <span key={label} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-              <i style={{
-                width: 18, height: 18, borderRadius: 'var(--dsw-radius-xs)', display: 'block',
-                background: token,
-                border: '1px solid var(--dsw-alias-border-l2)',
-              }} />
-              {label}
-            </span>
-          ))}
-        </div>
-
-        <div style={{
-          padding: 12, borderRadius: 'var(--dsw-radius-md)',
-          border: '1px solid var(--dsw-alias-border-l2)',
-          background: 'var(--dsw-alias-bg-layer-1)',
-        }}>
-          <div
-            style={{
-              fontSize: 'var(--dsh-content-font-size)',
-              fontFamily: 'var(--dsw-font-family)',
-              marginBottom: 10,
-            }}
-          >
-            {t('text')}
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <span style={{
-              display: 'inline-block', padding: '7px 16px', borderRadius: 'var(--dsw-radius-sm)',
-              background: 'var(--dsw-alias-button-primary-fill)',
-              color: 'var(--dsw-alias-label-primary-inverted)',
-              fontSize: 13,
-            }}>
-              {t('button')}
-            </span>
-            <span style={{
-              display: 'inline-block', padding: '7px 16px', borderRadius: 'var(--dsw-radius-sm)',
-              border: '1px solid var(--dsw-alias-border-l2)',
-              fontSize: 13,
-            }}>
-              {t('link')}
-            </span>
-            <a
-              href="#preview"
-              onClick={(e) => e.preventDefault()}
-              style={{ color: 'var(--dsw-alias-link)', fontSize: 13 }}
-            >
-              {t('link')}
-            </a>
-          </div>
-        </div>
-
-        {accentApplied !== null && (
-          <div style={{ fontSize: 11, opacity: 0.6, fontFamily: 'var(--dsw-font-mono)' }}>
-            {t('accentApplying')} {accentApplied}
-          </div>
-        )}
-      </div>
-    </Card>
-  )
-}
-
 // ─── Main panel ────────────────────────────────────────────────
 function ThemePanelInner({ t }: PanelProps): ReactNode {
   const toast = useToast()
@@ -406,41 +343,87 @@ function ThemePanelInner({ t }: PanelProps): ReactNode {
   // copies could disagree; this one cannot.
   const [fontSize, setFontSize] = useState(() => bridge.fontSize())
   const [contrastAdjusted, setContrastAdjusted] = useState(false)
+  const [lightAdjusted, setLightAdjusted] = useState(false)
   const [accentApplied, setAccentApplied] = useState<string | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
-  const [presetSide, setPresetSide] = useState<PresetSide>('light')
   const [importText, setImportText] = useState('')
   const [importOpen, setImportOpen] = useState(false)
   const fileInput = useRef<HTMLInputElement | null>(null)
+
+  // Hovering a theme card briefly previews it on the real host, then restores
+  // the committed palette. Writing to the same override source as the apply
+  // effect would fight the debounce, so previews use a separate layer and the
+  // bridge exposes that layer through an explicit preview method.
+  const previewTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [previewing, setPreviewing] = useState(false)
+  const previewTheme = useCallback((theme: ThemePreset) => {
+    if (Object.keys(theme.tokens).length === 0) return
+    if (previewTimer.current !== null) clearTimeout(previewTimer.current)
+    previewTimer.current = setTimeout(() => {
+      previewTimer.current = null
+      if (setPreviewThemeBridge(theme)) setPreviewing(true)
+    }, 80)
+  }, [])
+  const endPreview = useCallback(() => {
+    if (previewTimer.current !== null) { clearTimeout(previewTimer.current); previewTimer.current = null }
+    if (clearPreviewThemeBridge()) setPreviewing(false)
+  }, [])
+  useEffect(() => () => {
+    if (previewTimer.current !== null) clearTimeout(previewTimer.current)
+    clearPreviewThemeBridge()
+  }, [])
 
   // ─── Custom themes (2.0) ──────────────────────────────────────
   const [customs, setCustoms] = useState<CustomTheme[]>(() => loadCustomThemes())
   const [saveOpen, setSaveOpen] = useState(false)
   const [themeNameDraft, setThemeNameDraft] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<CustomTheme | null>(null)
+  const [renameTarget, setRenameTarget] = useState<CustomTheme | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
   // The full token editor edits one custom theme at a time, one mode at a time.
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editSide, setEditSide] = useState<PresetSide>('light')
   const editingTheme = editingId !== null ? customs.find((c) => c.id === editingId) ?? null : null
+  const editorRef = useRef<HTMLDivElement | null>(null)
 
   // A single effect owns every token write: publish through the bridge, persist,
   // and refresh the panel's view of what is in effect.
+  //
+  // Persistence is immediate, the host write is debounced. Typing in the custom
+  // CSS box changes prefs on every keystroke, and each host write re-injects the
+  // stylesheet and re-sets every token — doing that per key stutters on long
+  // sheets. 120ms is below the notice threshold for a color click and coalesces
+  // fast typing into one apply.
+  const latestApply = useRef({ prefs, bridge })
+  latestApply.current = { prefs, bridge }
   useEffect(() => {
-    const result = bridge(prefs)
     savePreferences(prefs)
-    setContrastAdjusted(result.contrastAdjusted)
-    const current = bridge.isDark()
-    setDark(current)
-    setAccentApplied(current ? result.accent.dark : result.accent.light)
-    // The write itself is the host's to perform, so confirm it landed on the next
-    // frame instead of assuming: a token dsh kept, or a presenter that never ran,
-    // would leave this panel showing a theme the rest of the app never got.
-    const frame = requestAnimationFrame(() => {
-      const { missing } = bridge.verify()
-      if (missing.length > 0) toast('error', `${t('writeBackFailed')}: ${missing.join(', ')}`)
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [prefs, bridge])
+    let cancelled = false
+    const timer = setTimeout(() => {
+      if (cancelled) return
+      const result = bridge(prefs)
+      setContrastAdjusted(result.contrastAdjusted)
+      setLightAdjusted(result.lightAdjusted)
+      const current = bridge.isDark()
+      setDark(current)
+      setAccentApplied(current ? result.accent.dark : result.accent.light)
+      // The write itself is the host's to perform, so confirm it landed on the next
+      // frame instead of assuming: a token dsh kept, or a presenter that never ran,
+      // would leave this panel showing a theme the rest of the app never got.
+      requestAnimationFrame(() => {
+        if (cancelled) return
+        const { missing } = bridge.verify()
+        if (missing.length > 0) toast('error', `${t('writeBackFailed')}: ${missing.join(', ')}`)
+      })
+    }, 120)
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [prefs, bridge, t, toast])
+
+  // Flush the last debounced change when the panel unmounts (sidebar toggle,
+  // slot remount) so closing right after an edit still leaves the host themed.
+  useEffect(() => () => {
+    latestApply.current.bridge(latestApply.current.prefs)
+  }, [])
 
   // The host can change the theme independently — the Appearance preference, the
   // OS while the preference is `system`, or a font-size edit in the official row
@@ -455,12 +438,15 @@ function ThemePanelInner({ t }: PanelProps): ReactNode {
       : prefs.accentColor)
   }), [bridge, prefs.accentColor, prefs.darkAccentColor])
 
+  // Opening the editor below a long theme grid otherwise mounts it off-screen;
+  // bring it into view so the click visibly does something.
+  useEffect(() => {
+    if (editingId !== null) editorRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [editingId])
+
   const update = useCallback(<K extends keyof ThemePreferences>(key: K, value: ThemePreferences[K]) => {
     setPrefs((p) => ({ ...p, [key]: value }))
   }, [])
-
-  /** Which preset field the grid below writes: one picker per mode. */
-  const presetField = presetSide === 'light' ? 'preset' : 'darkPreset'
 
   const handleReset = useCallback(() => {
     // The bridge also restores the font size the host had before this panel
@@ -523,10 +509,34 @@ function ThemePanelInner({ t }: PanelProps): ReactNode {
       preset: p.preset === deleteTarget.id ? null : p.preset,
       darkPreset: p.darkPreset === deleteTarget.id ? null : p.darkPreset,
     }))
+    // The editor is keyed by id; leaving it set would keep a dead card mounted
+    // with `editingTheme === null` and no way to close it.
+    if (editingId === deleteTarget.id) setEditingId(null)
     toast('success', t('themeDeleted'))
     setDeleteTarget(null)
-  }, [deleteTarget, t, toast])
+  }, [deleteTarget, editingId, t, toast])
 
+  const handleRenameTheme = useCallback(() => {
+    if (renameTarget === null) return
+    const name = renameDraft.trim()
+    if (name === '') {
+      toast('warning', t('renameRequired'))
+      return
+    }
+    // Same id, same tokens, only the label changes — a rename must not orphan
+    // a preference that references this theme.
+    setCustoms(upsertCustomTheme({ ...renameTarget, name }))
+    setRenameTarget(null)
+    setRenameDraft('')
+    toast('success', t('renamed'))
+  }, [renameTarget, renameDraft, t, toast])
+
+  // A color picker fires onChange continuously while the user drags. Pushing
+  // every intermediate value through the bridge would re-inject the whole
+  // override layer dozens of times a second, so token edits coalesce the same
+  // way preference edits do. Storage is written per edit regardless (upsert is
+  // synchronous), so the debounce can only delay paint, never lose data.
+  const tokenApplyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** Write one token of one mode of one custom theme, then persist + live-apply. */
   const handleUpdateToken = useCallback((theme: CustomTheme, side: PresetSide, token: string, value: string | null) => {
     const mode = side === 'light' ? theme.tokens : (theme.darkTokens ?? {})
@@ -539,8 +549,25 @@ function ThemePanelInner({ t }: PanelProps): ReactNode {
     setCustoms(upsertCustomTheme(updated))
     // Live re-apply when the edited theme is the one in effect: `prefs` did not
     // change, so the publish effect would not run — push the layer directly.
-    if (prefs.preset === theme.id) bridge(prefs)
-  }, [prefs, bridge])
+    if (prefs.preset !== theme.id) return
+    if (tokenApplyTimer.current !== null) clearTimeout(tokenApplyTimer.current)
+    tokenApplyTimer.current = setTimeout(() => {
+      tokenApplyTimer.current = null
+      const { prefs: latest, bridge: apply } = latestApply.current
+      const result = apply(latest)
+      setContrastAdjusted(result.contrastAdjusted)
+      setLightAdjusted(result.lightAdjusted)
+      const current = apply.isDark()
+      setDark(current)
+      setAccentApplied(current ? result.accent.dark : result.accent.light)
+    }, 120)
+  }, [prefs])
+
+  // Drop a pending token write on unmount; the flush effect below already
+  // publishes the final preferences, and this callback would outlive the panel.
+  useEffect(() => () => {
+    if (tokenApplyTimer.current !== null) clearTimeout(tokenApplyTimer.current)
+  }, [])
 
   // ─── Theme market (2.0) ───────────────────────────────────────
   const [marketOpen, setMarketOpen] = useState(false)
@@ -569,6 +596,13 @@ function ThemePanelInner({ t }: PanelProps): ReactNode {
 
   /** Install a market theme as a local copy: a fresh id, the market's palette. */
   const handleInstallMarketTheme = useCallback((theme: CustomTheme) => {
+    // A market theme with the same name as an installed one is treated as already
+    // installed: minting another fresh id would leave two indistinguishable cards
+    // in "My Themes", and installing is a one-click action on the card itself.
+    if (customs.some((c) => c.name === theme.name)) {
+      toast('info', t('marketAlreadyInstalled'))
+      return
+    }
     setInstallingId(theme.id)
     try {
       // id: '' forces normalizeCustomTheme to mint a fresh local id — a market
@@ -584,7 +618,7 @@ function ThemePanelInner({ t }: PanelProps): ReactNode {
     } finally {
       setInstallingId(null)
     }
-  }, [t, toast])
+  }, [customs, t, toast])
 
   const handleExport = useCallback(() => {
     // 2.0: the export is a whole pack — preferences plus every custom theme —
@@ -632,7 +666,21 @@ function ThemePanelInner({ t }: PanelProps): ReactNode {
   // picked a size between presets.
   const currentDensity = densityForFontSize(fontSize)
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 860 }}>
+    // The main slot's own panel is `overflow: hidden`, so a root that grows with
+    // its content gets clipped at the bottom instead of scrolled — every section
+    // below the fold silently unreachable. The root is the scroll container:
+    // flex:1 + minHeight:0 lets it shrink inside the host's flex column, and the
+    // padding keeps the scrollbar off the content's edge. No width: '100%' and no
+    // maxWidth: a width declaration plus padding in the host's content-box model
+    // makes the root wider than the main panel (the host sets no global
+    // border-box reset), and the panel's overflow: hidden clips exactly that much
+    // off the right — content touching the right edge with no margin left,
+    // indistinguishable from "no padding". flex:1 alone sizes the root to the
+    // column, padding included. The card grid below reflows itself through
+    // minmax(190px, 1fr), so nothing needs a width ceiling to stay sane.
+    <div
+      style={{ display: 'flex', flexDirection: 'column', gap: 16, flex: 1, minWidth: 0, minHeight: 0, boxSizing: 'border-box', overflowY: 'auto', overscrollBehavior: 'contain', padding: '16px 24px 32px' }}
+    >
       <header style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
         <strong style={{
           fontSize: 15,
@@ -680,34 +728,34 @@ function ThemePanelInner({ t }: PanelProps): ReactNode {
         </Card>
       )}
 
-      <SectionTitle icon="🎭">{t('presetSection')}</SectionTitle>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 8 }}>
-        <Segmented<PresetSide>
-          value={presetSide}
-          onChange={setPresetSide}
-          options={[
-            { value: 'light', label: `☀ ${t('presetSideLight')}` },
-            { value: 'dark', label: `🌙 ${t('presetSideDark')}` },
-          ]}
-        />
-        <span style={{ fontSize: 11, opacity: 0.55 }}>{t('presetSideHint')}</span>
-      </div>
+      <SectionTitle
+        icon="🎭"
+        actions={previewing ? <Badge color="info">👁 {t('previewing')}</Badge> : undefined}
+      >{t('presetSection')}</SectionTitle>
+      <div style={{ fontSize: 11, opacity: 0.55, marginTop: -8, marginBottom: 8 }}>{t('presetHint')}</div>
+      {/* One picker for the whole theme. A preset carries both halves — the host
+          paints light and dark from the same theme, so picking one recolors both
+          modes at once. The Light/Dark switch that used to sit here edited which
+          half the grid wrote to, not how the UI renders, and read as a view
+          toggle: flipping it changed nothing visible. Mode stays the host's
+          business; darkPreset's split-pair path survives only inside custom
+          themes and imports. */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: 10 }}>
         <PresetCard
-          preset={{
-            name: presetSide === 'light' ? t('noPreset') : t('noPresetDark'),
-            description: '',
-            tokens: {},
-          }}
-          selected={prefs[presetField] === null}
-          onClick={() => update(presetField, null)}
+          preset={{ name: t('noPreset'), description: '', tokens: {} }}
+          selected={prefs.preset === null}
+          onClick={() => update('preset', null)}
+          onPreview={endPreview}
+          onPreviewEnd={endPreview}
         />
         {PRESETS.map((p) => (
           <PresetCard
             key={p.id}
             preset={p}
-            selected={prefs[presetField] === p.id}
-            onClick={() => update(presetField, p.id)}
+            selected={prefs.preset === p.id}
+            onClick={() => update('preset', p.id)}
+            onPreview={() => previewTheme(p)}
+            onPreviewEnd={endPreview}
           />
         ))}
       </div>
@@ -733,12 +781,21 @@ function ThemePanelInner({ t }: PanelProps): ReactNode {
                 preset={theme}
                 selected={prefs.preset === theme.id || prefs.darkPreset === theme.id}
                 onClick={() => handleApplyCustom(theme)}
+                onPreview={() => previewTheme(theme)}
+                onPreviewEnd={endPreview}
               />
               <div style={{ display: 'flex', gap: 6 }}>
                 <Button variant="ghost" size="sm" onClick={() => handleApplyCustom(theme)}>{t('themeApply')}</Button>
                 <Button variant="ghost" size="sm" onClick={() => { setEditingId(theme.id); setEditSide('light') }}>{t('themeEdit')}</Button>
                 <Button variant="ghost" size="sm" onClick={() => handleDuplicateTheme(theme.id)}>{t('themeDuplicate')}</Button>
-                <Button variant="ghost" size="sm" onClick={() => setDeleteTarget(theme)}>🗑</Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={t('themeRename')}
+                  title={t('themeRename')}
+                  onClick={() => { setRenameTarget(theme); setRenameDraft(theme.name) }}
+                >✎</Button>
+                <Button variant="ghost" size="sm" aria-label={t('themeDelete')} title={t('themeDelete')} onClick={() => setDeleteTarget(theme)}>🗑</Button>
               </div>
             </div>
           ))}
@@ -746,6 +803,7 @@ function ThemePanelInner({ t }: PanelProps): ReactNode {
       )}
 
       {editingTheme !== null && (
+        <div ref={editorRef} style={{ flexShrink: 0 }}>
         <Card
           title={t('editorTitle', { name: editingTheme.name })}
           actions={
@@ -771,7 +829,10 @@ function ThemePanelInner({ t }: PanelProps): ReactNode {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   {group.tokens.map((token) => (
                     <div key={token} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <code style={{ flex: 1, fontSize: 11, opacity: 0.6, fontFamily: 'var(--dsw-font-mono)' }}>{token}</code>
+                      {/* minWidth:0 lets the name shrink instead of forcing the row
+                          wider than the panel; overflowWrap keeps an
+                          unbreakable token name from painting past the edge. */}
+                      <code style={{ flex: 1, minWidth: 0, fontSize: 11, opacity: 0.6, fontFamily: 'var(--dsw-font-mono)', overflowWrap: 'anywhere' }}>{token}</code>
                       <ColorRow
                         value={sideTokens[token] ?? null}
                         onChange={(v) => handleUpdateToken(editingTheme, editSide, token, v)}
@@ -784,6 +845,7 @@ function ThemePanelInner({ t }: PanelProps): ReactNode {
             )
           })}
         </Card>
+        </div>
       )}
 
       <SectionTitle icon="🛍">{t('marketSection')}</SectionTitle>
@@ -804,7 +866,13 @@ function ThemePanelInner({ t }: PanelProps): ReactNode {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: 10 }}>
               {marketThemes.map((theme) => (
                 <div key={theme.id} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <PresetCard preset={theme} selected={false} onClick={() => handleInstallMarketTheme(theme)} />
+                  <PresetCard
+                    preset={theme}
+                    selected={false}
+                    onClick={() => handleInstallMarketTheme(theme)}
+                    onPreview={() => previewTheme(theme)}
+                    onPreviewEnd={endPreview}
+                  />
                   <Button
                     variant="secondary"
                     size="sm"
@@ -842,6 +910,11 @@ function ThemePanelInner({ t }: PanelProps): ReactNode {
             <Badge color="warning">⚠ {t('preserveContrast')}</Badge>
           </div>
         )}
+        {lightAdjusted && (
+          <div style={{ marginTop: 8 }}>
+            <Badge color="warning">⚠ {t('preserveLightContrast')}</Badge>
+          </div>
+        )}
       </Card>
 
       <SectionTitle icon="📐">{t('densitySection')}</SectionTitle>
@@ -862,15 +935,18 @@ function ThemePanelInner({ t }: PanelProps): ReactNode {
       </div>
 
       <SectionTitle icon="🔤">{t('fontSection')}</SectionTitle>
-      <Segmented<FontFamily>
+      {/* A dropdown rather than a Segmented row: ten families would overflow a
+          single-line grid, and splitting the row at a boundary only hides that.
+          One wide control keeps the label visible and the value obvious. */}
+      <Select
         value={prefs.fontFamily}
-        onChange={(v) => update('fontFamily', v)}
-        options={[
-          { value: 'system', label: t('fontSystem') },
-          { value: 'mono', label: t('fontMono') },
-          { value: 'serif', label: t('fontSerif') },
-        ]}
-      />
+        onChange={(e) => update('fontFamily', e.target.value as FontFamily)}
+        style={{ width: '100%' }}
+      >
+        {FONT_OPTIONS.map((option) => (
+          <option key={option.id} value={option.id}>{t(option.labelKey as FontLabelKey)}</option>
+        ))}
+      </Select>
 
       <SectionTitle icon="⚙">{t('behaviorSection')}</SectionTitle>
       <Card>
@@ -899,11 +975,12 @@ function ThemePanelInner({ t }: PanelProps): ReactNode {
             onChange={(e) => update('customCss', e.target.value)}
             placeholder={t('customCssPlaceholder')}
             rows={4}
+            spellCheck={false}
+            autoComplete="off"
           />
         </Field>
       </Card>
 
-      <PreviewArea t={t} dark={dark} accentApplied={accentApplied} />
 
       {confirmReset && (
         <ConfirmDialog
@@ -928,8 +1005,32 @@ function ThemePanelInner({ t }: PanelProps): ReactNode {
         >
           <Field label={t('themeName')}>
             <Input
+              autoFocus
               value={themeNameDraft}
               onChange={(e) => setThemeNameDraft(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') handleSaveTheme() }}
+              placeholder={t('themeNamePlaceholder')}
+            />
+          </Field>
+        </Modal>
+      )}
+
+      {renameTarget !== null && (
+        <Modal
+          title={t('renameTitle')}
+          onClose={() => setRenameTarget(null)}
+          width={420}
+          footer={<>
+            <Button variant="secondary" size="sm" onClick={() => setRenameTarget(null)}>{t('cancel')}</Button>
+            <Button variant="primary" size="sm" onClick={handleRenameTheme}>{t('save')}</Button>
+          </>}
+        >
+          <Field label={t('themeName')}>
+            <Input
+              autoFocus
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') handleRenameTheme() }}
               placeholder={t('themeNamePlaceholder')}
             />
           </Field>

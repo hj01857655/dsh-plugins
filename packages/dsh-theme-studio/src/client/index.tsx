@@ -28,7 +28,7 @@ import type { ThemeRuntime } from '@deepseek-ai/dsh-client-ui-theme/client'
 // ui-layout and ui-sidebar, and both augmentations must be in scope to register.
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 
-import type { ThemePreferences } from '../types.js'
+import type { ThemePreset, ThemePreferences } from '../types.js'
 import { NS, en, zh } from './locales.js'
 import { ThemePanel } from './view.js'
 import { ThemeStudioIcon } from './PanelIcon.js'
@@ -39,6 +39,8 @@ import { MOTION_OFF_CSS, TEXT_FONT_SIZE_MAX, TEXT_FONT_SIZE_MIN } from '../token
 
 /** Layer identity: one layer per source, replaced wholesale on each update. */
 const SOURCE = 'dsh-theme-studio'
+/** Hover previews use a second layer so they never fight the committed layer. */
+const PREVIEW_SOURCE = 'dsh-theme-studio-preview'
 
 /** Stylesheet id for the motion-reduction sheet this half owns. */
 const MOTION_STYLE_ID = 'dsh-theme-studio-motion'
@@ -94,6 +96,7 @@ export interface ApplyBridge {
   /** Publish tokens and motion state; returns the contrast guard result. */
   (prefs: ThemePreferences): {
     contrastAdjusted: boolean
+    lightAdjusted: boolean
     accent: { light: string | null; dark: string | null }
   }
   /** The live dark-mode state, kept current by the `theme/change` subscription. */
@@ -124,6 +127,19 @@ export interface ApplyBridge {
 }
 
 let bridge: ApplyBridge | null = null
+/** Preview helpers are module-scope so the pure view can call them without ctx. */
+let previewThemeImpl: ((theme: ThemePreset) => boolean) | null = null
+let clearPreviewImpl: (() => boolean) | null = null
+
+/** Preview a theme on the real host; false means the plugin is not mounted. */
+export function setPreviewThemeBridge(theme: ThemePreset): boolean {
+  return previewThemeImpl?.(theme) ?? false
+}
+
+/** Remove the hover layer; false means there was nothing to clean up. */
+export function clearPreviewThemeBridge(): boolean {
+  return clearPreviewImpl?.() ?? false
+}
 
 /** Read the bridge, throwing a teaching error if the plugin is not applied. */
 export function useApplyBridge(): ApplyBridge {
@@ -175,7 +191,11 @@ export function apply(ctx: ClientContext): void {
         ctx.theme.overrideTokens(SOURCE, resolved.overrides)
         lastApplied = Object.keys(resolved.overrides)
         setMotionStyles(prefs.animations)
-        return { contrastAdjusted: resolved.contrastAdjusted, accent: resolved.accent }
+        return {
+          contrastAdjusted: resolved.contrastAdjusted,
+          lightAdjusted: resolved.lightAdjusted,
+          accent: resolved.accent,
+        }
       },
       {
         isDark: () => isDark,
@@ -211,6 +231,25 @@ export function apply(ctx: ClientContext): void {
       },
     )
     bridge = installed
+    let previewActive = false
+    previewThemeImpl = (theme: ThemePreset) => {
+      const overrides: TokenOverrides = {}
+      const names = new Set([...Object.keys(theme.tokens), ...Object.keys(theme.darkTokens ?? {})])
+      for (const name of names) {
+        const light = theme.tokens[name] ?? theme.darkTokens?.[name]
+        const dark = theme.darkTokens?.[name] ?? light
+        if (light !== undefined && dark !== undefined) overrides[name] = { light, dark }
+      }
+      ctx.theme.overrideTokens(PREVIEW_SOURCE, overrides)
+      previewActive = true
+      return true
+    }
+    clearPreviewImpl = () => {
+      if (!previewActive) return false
+      ctx.theme.overrideTokens(PREVIEW_SOURCE, {})
+      previewActive = false
+      return true
+    }
 
     // Publish the stored choice now. Until this existed only the panel called
     // the bridge, so a saved theme survived in localStorage but stayed
@@ -221,9 +260,12 @@ export function apply(ctx: ClientContext): void {
     installed(loadPreferences())
     return () => {
       if (bridge === installed) bridge = null
+      if (previewThemeImpl !== null) previewThemeImpl = null
+      if (clearPreviewImpl !== null) clearPreviewImpl = null
       listeners.clear()
-      // Dropping the layer restores whatever the host had underneath, including
+      // Dropping both layers restores whatever the host had underneath, including
       // a font size the user chose in the official Appearance row.
+      ctx.theme.overrideTokens(PREVIEW_SOURCE, {})
       ctx.theme.overrideTokens(SOURCE, {})
       lastApplied = []
       setMotionStyles(true)

@@ -4,6 +4,8 @@
  * @module types
  */
 
+import { FONT_IDS } from './fonts.js'
+
 /** A named preset that overrides a set of CSS custom properties. */
 export interface ThemePreset {
   id: string
@@ -41,11 +43,19 @@ export const DENSITY_VALUES: readonly Density[] = [
   'tight', 'compact', 'comfortable', 'relaxed', 'spacious', 'maximum',
 ]
 
-/** User-selectable font family. `system` leaves the host in charge. */
-export type FontFamily = 'system' | 'mono' | 'serif'
+/**
+ * User-selectable font family. `system` leaves the host in charge.
+ *
+ * The stacks are written through the verified `--dsw-font-family` token, so any
+ * of them is a real change. The row is one preset per distinct face a zh user
+ * actually reaches for on Windows — the host's Latin stack plus a concrete CJK
+ * family each option pins, so "宋体" really is SimSun rather than "whatever the
+ * platform falls back to".
+ */
+export type FontFamily = 'system' | (typeof FONT_IDS)[number]
 
-/** The accepted font family values. */
-export const FONT_VALUES: readonly FontFamily[] = ['system', 'mono', 'serif']
+/** The accepted font family values. `system` is always offered but never written. */
+export const FONT_VALUES: readonly FontFamily[] = ['system', ...FONT_IDS]
 
 /**
  * What this plugin persists.
